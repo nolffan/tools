@@ -152,6 +152,8 @@ def reloc_offsets(obj, sym):
         fns = parse_obj_masked(open(obj, "rb").read())
     except Exception:
         return set()
+    if sym in fns:                      # an exact name before any substring
+        return set(fns[sym][1])
     for name, (code, mask) in fns.items():
         if sym in name:
             return set(mask)

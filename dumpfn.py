@@ -42,6 +42,11 @@ def dump(path, want, list_only=False):
         i += 1 + naux
 
     matches = [s for s in syms if want in s[0] and s[3] == 0x20 and s[2] > 0]
+    # A name that matches exactly is the one meant, however many others
+    # contain it (`Unknown24@` is also in `PlayerTeamUnknown24@...`).
+    exact = [s for s in matches if s[0] == want]
+    if exact:
+        matches = exact
     # One function, one listing. icl 4.0 gives some functions a second,
     # static symbol at the SAME offset -- `?f$$1@@...` beside `?f@@...` (the
     # four largest d3d.ren reconstructions carry one each) -- and both match
