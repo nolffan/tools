@@ -20,6 +20,18 @@ LO="${2:?}"; HI="${3:?}"; OUT="$(realpath -m "${4:?}")"
 # their neighbour, so seed them.
 STARTS="${5:+$(realpath -m "$5")}"
 HEADLESS="$(command -v ghidra.analyzeHeadless || echo /snap/bin/ghidra.analyzeHeadless)"
+# Some snapd releases cannot start the snap's commands at all ("cannot
+# track application process"). Then run the snap's own analyzeHeadless with
+# the JDK it bundles, outside the snap: no private mount namespace, so the
+# staging below works as well.
+if ! "$HEADLESS" -help >/dev/null 2>&1; then
+    SNAP_GHIDRA=/snap/ghidra/current
+    JDK="$(ls -d "$SNAP_GHIDRA"/usr/lib/jvm/java-*-openjdk-amd64 2>/dev/null | sort -V | tail -1)"
+    if [ -x "$SNAP_GHIDRA/ghidra/support/analyzeHeadless" ] && [ -n "$JDK" ]; then
+        export JAVA_HOME="$JDK" PATH="$JDK/bin:$PATH"
+        HEADLESS="$SNAP_GHIDRA/ghidra/support/analyzeHeadless"
+    fi
+fi
 # The snap runs in a private mount namespace where /tmp is NOT the host /tmp,
 # so a project directory under /tmp is invisible to it. Keep it under $HOME.
 PROJ="$(mktemp -d -p "$HOME" ghidra-decomp.XXXXXX)"
