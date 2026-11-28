@@ -7,6 +7,8 @@ two snapshots of the same files -- byte for byte, after blanking the fields
 that VC6's tools fill with the time of the run:
 
   .obj        the COFF header's TimeDateStamp
+  .exp        the same, and its export directory's TimeDateStamp (the
+              export file a DLL's link writes is a COFF object)
   .lib        each archive member's date, and the TimeDateStamp of every
               object or short import record inside it
   PE images   the COFF header's TimeDateStamp and the optional header's
@@ -40,6 +42,19 @@ def blank(buf, off, n):
 def norm_coff_obj(buf, base=0):
     # IMAGE_FILE_HEADER: Machine(2) NumberOfSections(2) TimeDateStamp(4)
     blank(buf, base + 4, 4)
+
+
+def norm_exp(buf):
+    # an export file: a COFF object whose .edata section starts with the
+    # export directory, Characteristics(4) TimeDateStamp(4)
+    norm_coff_obj(buf)
+    nsec, = struct.unpack_from("<H", buf, 2)
+    opt, = struct.unpack_from("<H", buf, 16)
+    for i in range(nsec):
+        sh = 20 + opt + 40 * i
+        if buf[sh:sh + 8].rstrip(b"\0") == b".edata":
+            raw, = struct.unpack_from("<I", buf, sh + 20)
+            blank(buf, raw + 4, 4)
 
 
 def norm_import_record(buf, base):
@@ -139,6 +154,8 @@ def normalised(path):
     ext = os.path.splitext(path)[1].lower()
     if ext == ".obj":
         norm_coff_obj(buf)
+    elif ext == ".exp":
+        norm_exp(buf)
     elif ext == ".lib":
         norm_lib(buf)
     elif buf[:2] == b"MZ":

@@ -117,7 +117,11 @@ SHORT = [
     ("GROUPBOX", "BUTTON", 0x7, 0x0F, 0x7, True),
     ("EDITTEXT", "EDIT", 0x00810000, 0, 0, False),
     ("LISTBOX", "LISTBOX", 0x00800001, 0, 0, False),
-    ("COMBOBOX", "COMBOBOX", 0x00010000, 0, 0, False),
+    # (not WS_TABSTOP, which the documentation gives: RC.EXE does not add
+    # it, so a combo box with a tab stop has to say so -- the scripts of
+    # Developer Studio write it, and VC6's RC.EXE drops it otherwise:
+    # dfsrc's TextTool.exe)
+    ("COMBOBOX", "COMBOBOX", 0x0, 0, 0, False),
     ("SCROLLBAR", "SCROLLBAR", 0x0, 0, 0, False),
 ]
 
