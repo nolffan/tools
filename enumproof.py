@@ -42,13 +42,23 @@ row after N is tested against P's whole extent, and is named P too.
                  C++ EH, whose handler blocks are reached only from tables):
                  Y is proposed as a start for extent-splits.csv.
 
+With --aligned N, for an image whose compiler starts every function on an
+N-byte boundary (VC6 with 0x90 padding: N = 16), the rows are proven against
+the nearest aligned function in front of them (an anchor), not against the
+row just before them, which can itself be false: a run of text in .data that
+the enumeration took for pointers to code ("BAT" 0x544142, "ESC" 0x435345)
+gives several false rows in one function. See aligned_pass and data_copy.
+This replaces the (a)-(c/d) pass; the (s) pass then runs without the rows
+that it proved.
+
 Usage:
   enumproof.py [--csv out/progress/functions.csv] [--target LABEL]...
-               [--write]
+               [--aligned N] [--write]
 
---csv   statuses (default out/progress/functions.csv, from build/progress.sh)
---write append the proposals to progress/<stem>-screen-exclude.csv and
-        progress/extent-splits.csv (otherwise they are only printed)
+--csv     statuses (default out/progress/functions.csv, from build/progress.sh)
+--aligned N  prove against the nearest N-aligned function (see above)
+--write   append the proposals to progress/<stem>-screen-exclude.csv and
+          progress/extent-splits.csv (otherwise they are only printed)
 """
 import csv
 import os
@@ -226,7 +236,267 @@ def statuses(path):
     return out
 
 
-def check_target(t, st):
+def all_descents(img, starts):
+    """Every call/jmp in the decode of every row (each from its own start,
+    within its own extent): the "real" references, as against an e8 byte
+    that merely happens to sit in an operand."""
+    desc = {}
+    refs = {}
+    for i, a in enumerate(starts):
+        hi = starts[i + 1] if i + 1 < len(starts) else img.thi
+        d = Descent(img, a, a, hi)
+        desc[a] = d
+        for f, to, k in d.branches:
+            refs.setdefault(to, []).append((f, k))
+    return desc, refs
+
+
+def is_text(c):
+    return 0x20 <= c < 0x7F
+
+
+def texty(q):
+    """Four bytes of text: printable bytes and NULs, one printable at least."""
+    return len(q) == 4 and any(is_text(c) for c in q) and \
+        all(is_text(c) or c == 0 for c in q)
+
+
+def data_copy(img, o, align=16):
+    """(va, what) if the dword at file offset `o` is data that cannot be a
+    pointer to code, else None. Only these shapes are accepted:
+
+      text    the dword starts inside a string of printable characters (the
+              byte in front of it and its first byte are printable): it is
+              part of that string
+      short   its three low bytes are printable and its high byte is NUL (a
+              string of three characters), and a dword 4 or 8 bytes in front
+              of it or after it is text too (printable bytes and NULs, and
+              not an `align`-aligned address in .text, which a table of
+              function pointers holds), or it is in a zero-filled field (a
+              NUL in front of it, four NULs after it): a short string in a
+              table of strings, or a field of characters
+      words   it, and the dwords on each side of it, read as 16-bit values,
+              are all below 0x200, and the dwords on each side of it are not
+              `align`-aligned addresses in .text: a table of 16-bit values
+      rsrc    it is in a section that holds no pointers (the resources)
+    """
+    d = img.d
+    for name, va, vs, rs, rp in img.secs:
+        if rp <= o < rp + rs:
+            break
+    else:
+        return None
+    at = img.base + va + (o - rp)
+
+    def fnptr(q):
+        v = struct.unpack("<I", q)[0]
+        return img.tlo <= v < img.thi and v % align == 0
+    if name == ".text":
+        return None
+    if name in img.nopointers:
+        return at, f"in {name}, which holds no pointers"
+    if o < rp + 8 or o + 12 > rp + rs:
+        return None
+    if is_text(d[o]) and is_text(d[o - 1]):
+        s = o
+        while s > rp and is_text(d[s - 1]):
+            s -= 1
+        e = o
+        while e < rp + rs and is_text(d[e]):
+            e += 1
+        return at, f'part of the string "{d[s:e].decode("latin-1")}"'
+    if d[o + 3] == 0 and all(is_text(c) for c in d[o:o + 3]):
+        near = (d[o - 4:o], d[o - 8:o - 4], d[o + 4:o + 8], d[o + 8:o + 12])
+        if any(texty(q) and not fnptr(q) for q in near) or \
+                (d[o - 1] == 0 and d[o + 4:o + 8] == b"\0\0\0\0"):
+            return at, f'the string "{d[o:o + 3].decode("latin-1")}"'
+    w = struct.unpack_from("<6H", d, o - 4)
+    if all(x < 0x200 for x in w) and \
+            not any(fnptr(d[q:q + 4]) for q in (o - 4, o + 4)):
+        return at, f"two 16-bit values in a table of them ({d[o:o + 4].hex(' ')})"
+    return None
+
+
+def copies(data, x):
+    out = []
+    pat = struct.pack("<I", x)
+    o = data.find(pat)
+    while o >= 0:
+        out.append(o)
+        o = data.find(pat, o + 1)
+    return out
+
+
+def file_off(img, va):
+    for name, sva, vs, rs, rp in img.secs:
+        if img.base + sva <= va < img.base + sva + rs:
+            return rp + va - img.base - sva
+    return None
+
+
+def aligned_pass(img, starts, src, st, trusted, align):
+    """--aligned N: for an image whose functions all start on N-byte
+    boundaries, prove each row R between two anchors against the anchor P in
+    front of it, not against the row just before it (which can be a false
+    row too). An anchor is an N-aligned row after padding, a `ret` or the
+    end of a jump table (and not an entry of one), that a call reaches, that
+    is a proven start or an export or an initializer, or whose address is
+    in the file; and the code of the anchor in front of it does not run
+    into it or over it. P is decoded by recursive descent over [P, the next
+    anchor). The rows are taken in order, and the chain stops at the first
+    row that fails.
+
+    R is P's interior when nothing outside [P, the next anchor) calls or
+    jumps to it, and the descent from P
+      - has an instruction that straddles R's start (code does not overlap,
+        so any copy of R's address in the file cannot be a pointer to it),
+        reached other than by the return from a call that is followed by
+        padding or an aligned address;
+      - or reaches R's start with a conditional branch, an entry of its own
+        jump table, a fall-through from an instruction that is not
+        ret/jmp/int3, or the return from a call (an address that is not
+        aligned and is not padding: no function starts there);
+    and, in the second case, every copy of R's address in the file is an
+    entry of P's own jump tables or data (data_copy)."""
+    _desc, refs = all_descents(img, starts)
+    want = {a for a, s in st.items() if s in CHECK}
+
+    def anchor(a):
+        """A row that starts a function: aligned, referenced, and after the
+        end of the code in front of it (padding, a `ret`, or the last entry
+        of a jump table)."""
+        if a % align:
+            return False
+        t, o = img.text, a - img.tlo
+        v = struct.unpack_from("<I", t, o - 4)[0]
+        if not (t[o - 1] in (0x90, 0xCC, 0xC3) or t[o - 3] == 0xC2 or
+                img.tlo <= v < img.thi):   # or the end of a jump table
+            return False
+        # but not an entry of that table
+        if img.tlo <= struct.unpack_from("<I", t, o)[0] < img.thi:
+            return False
+        if any(k == "call" for _f, k in refs.get(a, ())) or \
+                src.get(a) in TRUSTED_SRC:
+            return True
+        return trusted(a)
+
+    props, taken = [], set()
+    anchors = []
+    for i, a in enumerate(starts):
+        if not anchor(a):
+            continue
+        if anchors:
+            # not an anchor when the code of the anchor in front of it runs
+            # into it or over it
+            q = starts[anchors[-1]]
+            dq = Descent(img, q, q, a + 16)
+            r = dq.insns.get(a)
+            if dq.straddle(a) or (r and r[3] != "jmp"):
+                continue
+        anchors.append(i)
+    for k, i in enumerate(anchors):
+        p = starts[i]
+        j = anchors[k + 1] if k + 1 < len(anchors) else len(starts)
+        run = starts[i + 1:j]
+        hi = starts[j] if j < len(starts) else img.thi
+        if not run or not (want & set(run)):
+            continue
+        d = Descent(img, p, p, hi)
+        if d.unknown:
+            continue
+        tabs = set()
+        for lo_t, hi_t in d.tables:
+            o = file_off(img, lo_t)
+            if o is not None:
+                tabs.update(range(o, o + hi_t - lo_t, 4))
+        for n in run:
+            outside = [f for f, kk in refs.get(n, ()) if not (p <= f < hi)]
+            if outside:
+                break
+            cp = copies(img.d, n)
+            ntab = sum(1 for o in cp if o in tabs)
+            data = [data_copy(img, o, align) for o in cp if o not in tabs]
+            why = None
+            sd = d.straddle(n)
+            ins = d.insns.get(n)
+            e = d.ending_at(n)
+
+            def after_call(a0):
+                """Why a0, the return address of a call, is in P: it is not
+                aligned and not padding (no function starts there), or a
+                conditional branch of P before it jumps past it (P's code
+                goes on after it). None if neither."""
+                if a0 % align and img.text[a0 - img.tlo] not in PADB:
+                    return (f"0x{a0:08x} is not {align}-aligned and not "
+                            f"padding, so no function starts there")
+                for f, to, kk in d.branches:
+                    if kk == "jcc" and f < a0 < to < hi:
+                        return (f"0x{f:08x} {intel(img, f)} of that function "
+                                f"jumps past 0x{a0:08x}")
+                return None
+
+            if sd:
+                a0, how = sd
+                if how == "call-fall" and not after_call(a0):
+                    break
+                why = (f"decoded from that start, 0x{a0:08x} is "
+                       f"{intel(img, a0)}, so 0x{n:08x} is inside it")
+                if how == "call-fall":
+                    why += f" (it follows a call: {after_call(a0)})"
+                if cp:
+                    why += (f" (the {len(cp)} dword(s) in the file equal to "
+                            f"0x{n:08x} cannot be pointers to it)")
+            elif ins:
+                if any(x is None for x in data):
+                    break
+                jcc = [f for f, to, kk in d.branches
+                       if to == n and kk == "jcc"]
+                if jcc:
+                    why = (f"0x{jcc[0]:08x} {intel(img, jcc[0])} in that "
+                           f"function branches to it")
+                elif ins[3] == "table" and ntab:
+                    why = "an entry of the jump table of that function"
+                elif e and (e[1] == 0xE8 or (e[1] == 0xFF and
+                                             e[2] in (2, 3))) and \
+                        after_call(n):
+                    why = (f"0x{e[0]:08x} {intel(img, e[0])} in that function "
+                           f"returns to it ({after_call(n)})")
+                elif e and (e[3] != "call-fall" or after_call(e[0])) and \
+                        not (e[1] in (0xC3, 0xC2, 0xCC, 0xCB, 0xCA, 0xCF,
+                                      0xF4, 0xE9, 0xEB, 0xE8) or
+                             (e[1] == 0xFF and e[2] in (2, 3, 4, 5))):
+                    why = (f"0x{e[0]:08x} {intel(img, e[0])} falls through "
+                           f"into 0x{n:08x}")
+                    if e[3] == "call-fall":
+                        why += (f" (it follows a call: "
+                                f"{after_call(e[0])})")
+                if why is None:
+                    break
+                if data:
+                    shown = "; ".join(f"at 0x{va:08x}, {w}"
+                                      for va, w in data[:3])
+                    more = "; ..." if len(data) > 3 else ""
+                    why += (f" (the {len(data)} dword(s) in the file equal "
+                            f"to 0x{n:08x} are data, not pointers: "
+                            f"{shown}{more})")
+                if ntab:
+                    why += (f" (its {ntab} other copy(ies) are entries of "
+                            f"that function's jump tables)"
+                            if ins[3] != "table" else
+                            f" ({ntab} entry(ies) of that table)")
+            else:
+                break
+            tail = "" if cp else " and no copy of the address is in the file"
+            why = (f"NOT A FUNCTION: interior block of 0x{p:08x}: {why}; "
+                   f"nothing calls or jumps to 0x{n:08x} from outside "
+                   f"it{tail}")
+            props.append(("x", (f"0x{n:08x}", why), p, n,
+                          st.get(p, "?"), st.get(n, "?")))
+            taken.add(n)
+    return props, taken
+
+
+def check_target(t, st, align=None):
     label = t["label"]
     img, starts, sizes = progress._enum_with_sizes(t["shipped"], label)
     _s, src = enumerate_functions(img)
@@ -235,22 +505,8 @@ def check_target(t, st):
     phantom = progress._phantom_index(label)
     data = img.d
     tlo, thi = img.tlo, img.thi
-    idx = {a: i for i, a in enumerate(starts)}
-
-    def ext(i):
-        return starts[i + 1] if i + 1 < len(starts) else thi
-
-    # Every call/jmp in the decode of every row (each from its own start,
-    # within its own extent): the "real" references, as against an e8 byte
-    # that merely happens to sit in an operand.
-    desc = {}
-    refs = {}
-    for i, a in enumerate(starts):
-        d = Descent(img, a, a, ext(i))
-        desc[a] = d
-        for f, to, k in d.branches:
-            refs.setdefault(to, []).append((f, k))
     abs_cache = {}
+    refs = {}
 
     def nabs(x):
         if x not in abs_cache:
@@ -264,11 +520,24 @@ def check_target(t, st):
             return True
         return src.get(a) in TRUSTED_SRC
 
-    want = {a for a, s in st.items() if s in CHECK}
     props = []          # (kind, file-row tuple)
     taken = set()
+    if align:
+        _d, refs = all_descents(img, starts)
+        props, taken = aligned_pass(img, starts, src, st, trusted, align)
+        starts = [a for a in starts if a not in taken]
+    idx = {a: i for i, a in enumerate(starts)}
+
+    def ext(i):
+        return starts[i + 1] if i + 1 < len(starts) else thi
+
+    desc, refs = all_descents(img, starts)
+
+    want = {a for a, s in st.items() if s in CHECK}
     for i, p in enumerate(starts):
-        if i + 1 >= len(starts) or p in taken:
+        # --aligned replaces this pass: it proves the same shapes against
+        # an anchor, never against a row that can be false itself
+        if align or i + 1 >= len(starts) or p in taken:
             continue
         n = starts[i + 1]
         if p not in want and n not in want:
@@ -386,6 +655,7 @@ def main():
     csvp = os.path.join(progress.OUT, "functions.csv")
     only = []
     write = False
+    align = None
     while args:
         a = args.pop(0)
         if a == "--csv":
@@ -394,6 +664,8 @@ def main():
             only.append(args.pop(0))
         elif a == "--write":
             write = True
+        elif a == "--aligned":
+            align = int(args.pop(0), 0)
         else:
             sys.exit(__doc__)
     st = statuses(csvp)
@@ -402,7 +674,7 @@ def main():
             continue
         if only and t["label"] not in only and t["stem"] not in only:
             continue
-        props = check_target(t, st.get(t["label"], {}))
+        props = check_target(t, st.get(t["label"], {}), align)
         print(f"== {t['label']}: {len(props)} proposal(s)")
         for kind, row, p, n, sp, sn in props:
             print(f"  [{kind}] 0x{p:08x}({sp}) <- 0x{n:08x}({sn})\n"

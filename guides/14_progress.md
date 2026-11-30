@@ -979,6 +979,15 @@ python3 tools/enumproof.py --target server.dll           # print the proposals
 python3 tools/enumproof.py --target server.dll --write   # append them
 ```
 
+The row in front can also be false. For example, text in `.data` ("BAT",
+0x544142) can look like a pointer to code. Then one function gets several
+false rows, and the tool cannot prove them against each other. Use
+`--aligned 16` when the compiler starts each function on a 16-byte
+boundary (VC6 with 0x90 padding). Then the tool proves each row against
+the nearest aligned function in front of it, not against the row in front.
+It accepts a copy of the address in the file only when the copy is text or
+a table of 16-bit values. Read each reason before you commit it.
+
 It reads the `out/progress/functions.csv` of the run (`--csv` gives a
 different file). Thus, score first. [16](16_tu_mapping.md) tells how it
 fits with the rest of the TU-mapping work.
