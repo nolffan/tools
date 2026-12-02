@@ -101,6 +101,7 @@ did not help: their whole body is near the difference.
 | `fzero` | `= 0;` to `= 0.0f;` for a field or a float local, and back. An int zero can make VC6 keep a zero in a register for all zero stores; `0.0f` gives an immediate. |
 | `ternary` | `x = c ? a : b;` to `if (c) x = a; else x = b;`, and back. |
 | `compound` | `x op= e;` to `x = x op (e);`, and back (`x` without calls or `++`/`--`). |
+| `pad` | Add a dead local with an initializer at the top of the body (`int permPad0 = n * 2;`), or remove one that the permuter added. VC6's inline budget counts the source before optimisation, so a larger function inlines more of its calls (guide 10, "The inline budget"). |
 
 A mutation that does not compile costs one compile and is then ignored.
 The permuter remembers each form that it compiled (with the white space

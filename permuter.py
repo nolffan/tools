@@ -1476,12 +1476,37 @@ def m_compound(v, rng, opts):
     return v.replace([(s.a, s.b, text)])
 
 
+def m_pad(v, rng, opts):
+    """Add a dead local with an initializer at the top of the body
+    (`int permPad0 = n * 2;`), or remove one that the permuter added. VC6
+    measures the source before it optimises it when it decides what to
+    inline: dead code counts. A larger function gets a larger budget, so
+    more of its calls are inlined (guides/10_upgrading_nears.md, "The
+    inline budget")."""
+    toks = v.toks
+    pads = [s for s in v.body.body if s.kind == "simple" and toks[s.a + 1].text.startswith("permPad")
+            and toks[s.a].text == "int"]
+    if pads and rng.random() < 0.5:
+        s = rng.choice(pads)
+        return v.replace([(s.a, s.b, "")])
+    n = 0
+    while f"permPad{n}" in v.src:
+        n += 1
+    ints = [nm for ty, nm in zip(v.func.param_types, v.func.param_names)
+            if ty in ("int", "unsigned int", "unsigned", "short", "long", "char", "DWORD")]
+    init = f"{rng.choice(ints)} * 2" if ints and rng.random() < 0.7 else str(rng.choice((0, 1, 2)))
+    first = v.body.body[0].a if v.body.body else v.body.b
+    ind = v.line_indent(first) if v.body.body else "\t"
+    return v.replace([(first, first - 1, f"int permPad{n} = {init};\n{ind}")])
+
+
 MUTATIONS = [
     (m_swap, 4), (m_decl_split, 1), (m_decl_merge, 1), (m_decl_move, 2),
     (m_return_temp, 1), (m_temp_inline, 1), (m_split_expr, 1),
     (m_commute, 3), (m_incdec, 1), (m_not, 2), (m_loop, 1), (m_if, 2),
     (m_cast, 1), (m_decl_order, 1), (m_hoist, 2),
     (m_type, 1), (m_shift, 1), (m_fzero, 1), (m_ternary, 1), (m_compound, 1),
+    (m_pad, 1),
 ]
 
 

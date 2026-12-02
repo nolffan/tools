@@ -170,6 +170,16 @@ class Mutations(unittest.TestCase):
         outs = "".join(self.apply(permuter.m_ternary, src=src, f=f))
         self.assertRegex(outs, r"if \(c\)\s*x = a;\s*else\s*x = b;")
 
+    def test_pad(self):
+        src, f = self._one("int F(int n)\n{\n\tint x;\n\tx = G(n);\n\treturn x;\n}\n", "F")
+        outs = self.apply(permuter.m_pad, src=src, f=f, n=60)
+        self.assertTrue(any("int permPad0 = n * 2;" in r for r in outs))
+        # a pad that the permuter added can be removed again
+        padded = next(r for r in outs if "permPad0" in r)
+        f2 = permuter.Func(f.with_source(padded), "F")
+        back = self.apply(permuter.m_pad, src=f2.source(), f=f2, n=60)
+        self.assertTrue(any("permPad" not in r for r in back))
+
     def test_compound(self):
         src, f = self._one("int F(int a, int b)\n{\n\ta += b;\n\treturn a;\n}\n", "F")
         outs = "".join(self.apply(permuter.m_compound, src=src, f=f))

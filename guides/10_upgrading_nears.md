@@ -308,6 +308,54 @@ inverted. The two rules that do the most work:
 
 ---
 
+### The inline budget: VC6 counts the source, not the code
+
+When retail CALLS a small function that our build INLINES (or the
+reverse), the cause is usually VC6's inline budget (`/Ob2`), not the
+compiler revision, the headers or the flags.
+
+How the budget works (proved on Delta Force: Black Hawk Down, 2026-12):
+
+- VC6 decides to inline from the size of the callee and of the caller
+  BEFORE it optimises them. Code that the optimiser later removes still
+  counts: dead locals, a test that is written twice, a temporary that is
+  folded away.
+- The original source was often a little larger than a reconstruction.
+  Then its budget ran out sooner, and retail inlines less than we do.
+- The margins are small. One more call of a small inline function (for
+  example one `key.size()`) can change a decision.
+- The budget increases with the size of the caller. A small caller has
+  a fixed minimum budget.
+- The budget is for the whole caller. A call later in the source can
+  change the decision on an earlier, deeper call. A first call can be
+  refused while a later call to the same function is inlined.
+- `__forceinline` has the same budget (the DirectX 8.1 SDK's
+  `D3DXINLINE` is `__forceinline`).
+- A `const_iterator` costs more than an `iterator` in the C++ library:
+  the conversion is one more inline call.
+
+These do NOT change the budget: the compiler revision (8168 to 9782),
+the C++ library headers of another VC6 (only `xtree` differs between
+them), `/YX`, `/FD`, `/Zi`, `/Z7`, `/Gm`, `/GF`, `/Gf`, `/Gy`, `/Op`,
+`/Oa`, `/Ow`, `/Ox`, `/Og`, `/GR`, `/Gi`, `/Gs`. `/Os` and `/O1` change
+it, but they also change the other code.
+
+What to do:
+
+1. If retail does not inline a callee that we inline, make the callee
+   (or the caller) larger before optimisation: add dead locals with an
+   initializer (`int dd = size * 2;`), or write a test twice. Check the
+   callee and the caller: both must stay identical. Example: four dead
+   locals in `TestSaveFile` stop its inlining into `CountSaves`.
+2. If the original form is not known, put `#pragma auto_inline(off)`
+   around the callee. It gives the same code as the larger source. It is
+   a correct equivalent, not a hack.
+3. If retail inlines a call that we do not, the caller is too small:
+   the permuter's `pad` mutation adds dead locals to the function it
+   permutes (guide 22).
+4. For the C++ library, try a `const_iterator`, or one more call of a
+   small inline member, in the caller.
+
 ## Before writing a near up
 
 Run the cheap checks, in this order. Each is one command and rules out a whole
