@@ -39,8 +39,11 @@ Usage:
                relative to (default: from its WINEPREFIX, else /repo).
   --mount      HOST:CONTAINER, an extra read-only mount (more than one is
                permitted).
-  --strict     do not swap two statements that both call a function (the
-               order of their side effects can change).
+  --loose-calls  also swap two statements that both call a function. By
+               default the permuter does not: the score masks call targets,
+               so two swapped calls can give "identical" code that calls
+               the wrong functions. (--strict, the old name of the default,
+               is still accepted.)
   --types      more types for new temporaries, separated by commas
                ("HOBJECT,const WEAPON*"). The permuter also takes the
                types of the parameters, the locals and the return value.
@@ -412,6 +415,19 @@ class View:
         lb = next(k for k in range(func.params[1], len(self.toks))
                   if self.toks[k].text == "{" and self._body_start(k))
         self.body = parse_stmt(self.toks, lb)
+        # the statements that are the body of an if, else, for, while or do
+        # without braces: a mutation that makes two statements of one of
+        # them must put braces around them, or the second one leaves the
+        # if or the loop
+        self.bare = {c.a for p in walk([self.body])
+                     for c in (p.then, p.els, p.sub) if c is not None and c.kind != "block"}
+
+    def braced(self, s, text):
+        """text, in braces if it replaces a bare body (View.bare)."""
+        if s.a not in self.bare:
+            return text
+        ind = self.line_indent(s.a)
+        return "{\n" + ind + "\t" + text.replace("\n" + ind, "\n" + ind + "\t") + "\n" + ind + "}"
 
     def _body_start(self, k):
         # the first '{' at bracket depth 0 after the parameters
@@ -684,7 +700,7 @@ def m_swap(v, rng, opts):
             ix, iy = v.ids(x.a, x.b), v.ids(y.a, y.b)
             if wx & iy or wy & ix:
                 continue
-            if getattr(opts, "strict", False) and has_call(v, x) and has_call(v, y):
+            if not getattr(opts, "loose_calls", False) and has_call(v, x) and has_call(v, y):
                 continue
             pairs.append((x, y))
     if not pairs:
@@ -798,7 +814,7 @@ def m_return_temp(v, rng, opts):
         while f"permRet{n}" in v.src:
             n += 1
         e = v.text(s.a + 1, s.b - 1)
-        return v.replace([(s.a, s.b, f"{v.func.ret} permRet{n} = {e};\n{ind}return permRet{n};")])
+        return v.replace([(s.a, s.b, v.braced(s, f"{v.func.ret} permRet{n} = {e};\n{ind}return permRet{n};"))])
     x, y, d = s
     return v.replace([(x.a, x.b, ""), (y.a + 1, y.a + 1, v.text(d[2] + 1, x.b - 1))])
 
@@ -876,7 +892,7 @@ def m_split_expr(v, rng, opts):
     a = v.text(eq + 1, op - 1)
     b = v.text(op + 1, s.b - 1)
     head = v.text(s.a, eq)
-    return v.replace([(s.a, s.b, f"{head} {a};\n{ind}{lhs} {v.toks[op].text}= {b};")])
+    return v.replace([(s.a, s.b, v.braced(s, f"{head} {a};\n{ind}{lhs} {v.toks[op].text}= {b};"))])
 
 
 FLIP = {"<": ">", ">": "<", "<=": ">=", ">=": "<="}
@@ -1123,6 +1139,11 @@ def m_cast(v, rng, opts):
              and v.toks[k + 1].text not in ("(", "::", "=", "++", "--")
              and v.toks[k + 1].text not in (".", "->")]
     if not names:
+        return None
+    # a pointer or reference cast in front of any name changes the meaning
+    # (an int compared as a pointer): add only casts to arithmetic types
+    types = [t for t in types if "*" not in t and "&" not in t]
+    if not types:
         return None
     k = rng.choice(names)
     return v.replace([(k, k - 1, "(" + rng.choice(types) + ")")])
@@ -1744,7 +1765,8 @@ def main(argv=None):
     ap.add_argument("--mount", action="append", default=[])
     ap.add_argument("--types", default="")
     ap.add_argument("--loose", action="store_true")
-    ap.add_argument("--strict", action="store_true")
+    ap.add_argument("--strict", action="store_true")       # the default now; kept for old scripts
+    ap.add_argument("--loose-calls", action="store_true")
     ap.add_argument("--keep", action="store_true")
     ap.add_argument("--status", type=float, default=60)
     ap.add_argument("--max-dups", type=int, default=5000)

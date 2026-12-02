@@ -64,19 +64,19 @@ the register diff of that form is smaller. A stack layout difference
 
 | Name | Change |
 |---|---|
-| `swap` | Swap two adjacent statements. Not when one writes a name that the other uses. With `--strict`, not when both call a function. |
+| `swap` | Swap two adjacent statements. Not when one writes a name that the other uses, and not when both call a function (`--loose-calls` permits it: see section 5). |
 | `decl_split` | `T x = e;` to `T x; x = e;` |
 | `decl_merge` | `T x; x = e;` to `T x = e;` |
 | `decl_move` | Move a declaration to the top of the function, or one statement down. A declaration with an initializer in a nested block goes to the top as `T x;`, and `x = e;` stays. |
-| `return_temp` | `return e;` to `T tmp = e; return tmp;`, and the reverse. |
+| `return_temp` | `return e;` to `T tmp = e; return tmp;`, and the reverse. In braces when the `return` is the body of an `if`, `else` or loop without braces. |
 | `temp_inline` | Replace a local that is used one time with its initializer. |
-| `split_expr` | `x = A op B;` to `x = A; x op= B;` |
+| `split_expr` | `x = A op B;` to `x = A; x op= B;` In braces when the statement is a body without braces. |
 | `commute` | `a op b` to `b op a` for `+ * & \| ^ == !=`; `<` to `>` and the other relations. `&&` and `\|\|` only with `--loose`. |
 | `incdec` | `++i` to `i++` where the value is not used. |
 | `not` | `!x` to `(x == 0)`, `x == 0` to `!x`, `x != 0` to `x`, and a condition `x` to `x != 0`. |
 | `loop` | `for` to `while` (not when the body has `continue`), and `while` to `for`. |
 | `if` | `if (c) A else B` to `if (!(c)) B else A`; remove the `else` after a branch that returns; put the rest of the block in an `else`; early return in a `void` function, and the reverse. |
-| `cast` | Remove a C-style cast, or add one. |
+| `cast` | Remove a C-style cast, or add one to an arithmetic type (not a pointer or reference type). |
 | `hoist` | Put a call argument, a member or an operand with `->`, `.` or a call into a new local before its statement. The type is one of the types of the parameters, the locals, the return value and `--types`. A wrong type does not compile, or does not give the retail code. |
 | `decl_order` | `int a, b;` to `int b, a;` or to `int a; int b;`; change the order of a constructor's member initializers. |
 
@@ -148,6 +148,18 @@ hand.
   time, each of which makes the score worse, is hard to find. Use more
   time, more workers or another `--seed`.
 - Macros are tokens like other names. The permuter does not expand them.
+- The score masks relocations: call targets and the addresses of data.
+  A form that calls two functions in the other order, or that uses two
+  globals in the other order, can score 0. For this reason `swap` does not
+  swap two statements that both call a function (unless `--loose-calls`).
+  Always run the project's call check (`callcheck.py`) on an identical
+  form. Read the diff for globals that changed places.
+- A form that is better but not identical can be wrong code: a mutation
+  is a rewrite that keeps the meaning only as far as the tokenizer can
+  see. Use such a form as a hint, never as source.
+- Its forms are not easy to read (`if (!(!(!b)))`, `permTmp0` locals).
+  After you apply an identical form, make it readable again, and check
+  each change with a compile of the file.
 
 ## 6. Examples (Tron 2.0, 2026-11-24)
 
@@ -196,3 +208,70 @@ constructor (the order of the stores). The mutations of SetRect and of
 the constructor make fewer than 40 forms. The cause of these nears is
 probably outside the body of the function, or in an expression that the
 mutations do not make.
+
+## 7. The farm: every near function of a target
+
+`permfarm.py` runs the permuter on all near functions of one target,
+with no person at the machine. It needs the project's scoring run
+(`out/progress/functions.csv`), the address comments in the source
+(`// 0xADDR` or `/* 0xADDR` above each definition), and the build's
+`<obj>.cmd` files. Run it from the root of the game repository:
+
+```
+ext/tools/permfarm.py list --target dfbhd.exe --image out/reference/dfbhd.exe \
+    --src src/dfbhd --objs 'src/built/Release/dfbhd/*.obj'
+setsid nohup ext/tools/permfarm.py run --jobs 5 --workers 3 --time 480 \
+    > out/permfarm/farm.log 2>&1 &
+ext/tools/permfarm.py report
+```
+
+- `list` writes `out/permfarm/queue.tsv`, smallest function first, and
+  `out/permfarm/skipped.txt` (no address comment, no object, or no single
+  symbol). `--src` takes more than one directory, separated by commas.
+- `run` starts at most `--jobs` permuter runs at a time, each with
+  `--workers` compiles in parallel. Keep jobs x workers at or below the
+  number of processors. A run's output is in
+  `/var/tmp/<repository>-permfarm/<addr>/` (`$PERMFARM_DIR`), outside the
+  repository, which the permuter mounts read-only. Its Wine prefix (about
+  580 MB) is removed at its end.
+- A function with a `result.txt` is not run again. To run it again,
+  remove its directory. To stop the farm, kill its process; to continue,
+  start `run` again.
+- `report` lists the results: IDENTICAL first, then better, the same,
+  and errors.
+
+Do not change the sources while the farm runs: it compiles them, and a
+form that it finds is a diff against the source as it was.
+
+To use the results:
+
+1. For each IDENTICAL function, apply `best.diff` (`patch -p1`).
+2. Build and score. Run the call check. Remove any form that calls the
+   wrong functions (it is identical only because the score masks call
+   targets).
+3. Read each diff for globals that changed places.
+4. Make each form readable, and check each change with a compile.
+5. Use the forms that are better but not identical only as hints.
+
+The permuter uses the wall clock for `--time`. If the clock of the
+machine jumps (a time sync), the runs that are in progress stop early:
+run those functions again.
+
+### Results (Delta Force: Black Hawk Down, 2026-12-02)
+
+324 near functions of `dfbhd.exe`, 5 jobs x 3 workers, 480 s each:
+about 9 hours on 16 processors.
+
+- 21 identical (6.5 %). One of them (`EndGame`) called four functions in
+  the wrong order and was not used: 20 were applied.
+- 137 better, 166 the same.
+- The forms that won used `if` (inverted conditions and branch order),
+  `not`, `decl_order` and `decl_move`, `hoist`, `loop`, `commute` and
+  `split_expr`.
+- The smallest near functions (bit fields, one register swap) did not
+  move. Most of the identical results were functions of 40 to 350
+  bytes.
+- The run found three faults of the permuter, now fixed: a statement
+  added in front of the body of an `if` without braces left the `if`;
+  `cast` put pointer casts in front of integers; `swap` swapped calls.
+
