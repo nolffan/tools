@@ -49,6 +49,12 @@ Usage:
                types of the parameters, the locals and the return value.
   --loose      also commute the operands of && and ||.
                Only an identical result is a proof of equivalence.
+  --focus F    with the probability F (default 0.75), a mutation changes
+               a source line whose code differs from retail, or a line next
+               to one. The workers compile with /Zd (COFF line numbers; VC6
+               makes the same code), and the permuter maps the instructions
+               that differ to their lines. A mutation marked * in the log
+               was focused. --no-focus: off (and no /Zd).
   --keep       do not delete the scratch directory.
   --no-simplify  do not simplify the best form. (By default, when the best
                form is better than the original, the permuter puts back
@@ -76,6 +82,7 @@ import os
 import random
 import re
 import shlex
+import struct
 import shutil
 import signal
 import subprocess
@@ -1557,6 +1564,93 @@ def score(ship, obj, sym):
                 f"after renaming {ren}, byte diffs {bad}")
 
 
+def obj_lines(obj, sym):
+    """[(offset, line)] of a function in a COFF object, from its line
+    numbers (/Zd): the offset in the function, the line in the source file.
+    [] when the object has none."""
+    try:
+        d = open(obj, "rb").read()
+        nsec = struct.unpack_from("<H", d, 2)[0]
+        symoff, nsym = struct.unpack_from("<II", d, 8)
+        opt = struct.unpack_from("<H", d, 16)[0]
+    except (OSError, struct.error):
+        return []
+    strtab = symoff + nsym * 18
+
+    def name(e):
+        if e[:4] == b"\0\0\0\0":
+            o = strtab + struct.unpack_from("<I", e, 4)[0]
+            return d[o:d.index(b"\0", o)].decode("latin-1")
+        return e[:8].rstrip(b"\0").decode("latin-1")
+
+    syms = []
+    i = 0
+    while i < nsym:
+        e = d[symoff + i * 18:symoff + i * 18 + 18]
+        val, sec, typ, cls, naux = struct.unpack_from("<IhHBB", e, 8)
+        syms.append((i, name(e), val, sec, typ, naux, d[symoff + (i + 1) * 18:symoff + (i + 2) * 18]))
+        i += 1 + naux
+    fn = [x for x in syms if x[1] == sym and x[4] & 0x20] or \
+         [x for x in syms if sym in x[1] and x[4] & 0x20]
+    if not fn or fn[0][3] <= 0 or fn[0][3] > nsec:
+        return []
+    idx, _, start, sec = fn[0][0], fn[0][1], fn[0][2], fn[0][3]
+    bf = next((x for x in syms if x[0] > idx and x[1] == ".bf"), None)
+    if bf is None:
+        return []
+    base = struct.unpack_from("<IH", bf[6], 0)[1]
+    o = 20 + opt + 40 * (sec - 1)
+    lin, nlin = struct.unpack_from("<I", d, o + 28)[0], struct.unpack_from("<H", d, o + 34)[0]
+    out, on = [], False
+    for k in range(nlin):
+        va, ln = struct.unpack_from("<IH", d, lin + 6 * k)
+        if ln == 0:
+            on = va == idx
+            continue
+        if on:
+            out.append((va - start, base + ln))
+    return sorted(out)
+
+
+def hot_lines(ship, obj, sym):
+    """The source lines (file line numbers) of our instructions that differ
+    from retail: the instructions of the diff's unequal blocks, and those
+    that align by mnemonic but differ in bytes. Empty without line numbers."""
+    table = obj_lines(obj, sym)
+    if not table:
+        return set()
+    ours = listing_of_obj(obj, sym)
+    if not ours:
+        return set()
+    offs, pos = [], 0
+    for _, ob, _, _ in ours:
+        offs.append(pos)
+        pos += len(ob)
+    a, b = fndiff.norm(ship), fndiff.norm(ours)
+    idx = set()
+    for t, i1, i2, j1, j2 in difflib.SequenceMatcher(None, a, b, autojunk=False).get_opcodes():
+        if t == "equal":
+            for i, j in zip(range(i1, i2), range(j1, j2)):
+                if ship[i][1] != ours[j][1]:
+                    idx.add(j)
+        elif j2 > j1:
+            idx.update(range(j1, j2))
+        else:
+            idx.update(x for x in (j1 - 1, j1) if 0 <= x < len(ours))
+    lines = set()
+    for j in idx:
+        off = offs[j]
+        ln = None
+        for o, l in table:
+            if o <= off:
+                ln = l
+            else:
+                break
+        if ln is not None:
+            lines.add(ln)
+    return lines
+
+
 def retail_listing(args):
     if args.target_obj:
         ship = listing_of_obj(args.target_obj, args.symbol)
@@ -1641,9 +1735,11 @@ class Command:
             p = p[2:]
         return os.path.normpath(os.path.join(self.root, self.dir, p))
 
-    def shell(self, out_win):
+    def shell(self, out_win, zd=True):
         """The command for a worker: the object to `out_win` (a Windows
-        path), the worker's own prefix."""
+        path), the worker's own prefix. With `zd`, /Zd is added: COFF line
+        numbers, from which the permuter finds the source lines that
+        differ (VC6 makes the same code with and without it)."""
         args = []
         for a in self.args:
             low = a.lower()
@@ -1653,6 +1749,8 @@ class Command:
                 continue
             else:
                 args.append(a)
+        if zd and not any(a.lower()[:3] in ("/zd", "/zi", "/z7", "-zd", "-zi", "-z7") for a in args):
+            args.insert(0, "/Zd")
         env = dict(self.env)
         env["WINEPREFIX"] = "/scratch/pfx"
         env.setdefault("WINEDEBUG", "-all")
@@ -1738,9 +1836,9 @@ class Worker:
         subprocess.run(["docker", "exec", "-d", "-e", "WINEPREFIX=/scratch/pfx",
                         self.name, "wineserver", "-p"], capture_output=True)
         self.obj = os.path.join(self.dir, "out", "t.obj")
-        self.shell = cmd.shell("z:\\scratch\\out\\t.obj")
+        self.shell = cmd.shell("z:\\scratch\\out\\t.obj", zd=getattr(args, "focus", 0) > 0)
 
-    def compile(self, text):
+    def compile(self, text):  # noqa: the command adds /Zd unless --no-focus
         """Compile `text` (the whole source file); the object path, or None
         and the compiler's output."""
         with open(self.src, "w", newline="") as f:   # in place: the bind mount
@@ -1778,6 +1876,49 @@ class Search:
         self.tries = 0
         self.fails = 0
         self.t0 = time.time()
+        self.hot = {}        # form key -> the texts of its source lines that differ
+
+    @staticmethod
+    def key(src):
+        return hashlib.sha1(re.sub(r"\s+", " ", src).encode()).hexdigest()
+
+    def learn(self, src, obj):
+        """Record the hot lines of a compiled form (see hot_lines), as the
+        texts of the lines: a text keeps its meaning in the forms that a
+        mutation makes from this one, where its line number does not."""
+        if self.args.focus <= 0:
+            return set()
+        lines = hot_lines(self.ship, obj, self.args.symbol)
+        full = self.func.with_source(src).split("\n")
+        texts = {full[n - 1].strip() for n in lines if 0 < n <= len(full)}
+        texts -= {"", "{", "}"}
+        with self.lock:
+            self.hot[self.key(src)] = texts
+        return texts
+
+    def focused(self, src, rng):
+        """One mutation of `src`. With the probability --focus, and when the
+        hot lines of `src` are known, a mutation that changes a hot line or
+        a line next to one: up to 12 are made (without a compile) and the
+        first that does is taken."""
+        hot = self.hot.get(self.key(src))
+        if not hot or rng.random() >= self.args.focus:
+            return mutate(src, self.func, rng, self.args)
+        old = src.split("\n")
+        last = (None, None)
+        for _ in range(12):
+            new, how = mutate(src, self.func, rng, self.args)
+            if new is None:
+                continue
+            last = (new, how)
+            sm = difflib.SequenceMatcher(None, old, new.split("\n"), autojunk=False)
+            for t, i1, i2, _, _ in sm.get_opcodes():
+                if t == "equal":
+                    continue
+                for k in range(max(0, i1 - 1), min(len(old), max(i2, i1 + 1) + 1)):
+                    if old[k].strip() in hot:
+                        return new, how + "*"
+        return last
 
     def note(self, msg):
         line = f"[{time.time() - self.t0:7.1f}s] {msg}"
@@ -1793,7 +1934,7 @@ class Search:
                 self.best = (sc, src, summary)
                 write_best(self.args, self.func, src)
         if better:
-            self.note(f"best {sc}: {summary}  ({how})")
+            self.note(f"best {sc} after {self.tries} compiles: {summary}  ({how})")
             if sc == 0:
                 self.stop.set()
 
@@ -1817,8 +1958,11 @@ class Search:
                 cur_sc, cur = bsc, bsrc
             cand, hows = cur, []
             # more mutations at a time when the near forms are all tried
-            for _ in range(min(8, rng.choice([1, 1, 1, 2, 2, 3]) + dups // 200)):
-                new, how = mutate(cand, self.func, rng, self.args)
+            for n_mut in range(min(8, rng.choice([1, 1, 1, 2, 2, 3]) + dups // 200)):
+                if n_mut == 0:
+                    new, how = self.focused(cand, rng)
+                else:
+                    new, how = mutate(cand, self.func, rng, self.args)
                 if new is None:
                     continue
                 cand = new
@@ -1843,6 +1987,8 @@ class Search:
                         self.fails += 1
                 else:
                     sc, summary = score(self.ship, obj, self.args.symbol)
+                    if sc:
+                        self.learn(cand, obj)
                 with self.lock:
                     self.seen[key] = sc
                 if self.args.verbose:
@@ -1956,6 +2102,8 @@ def main(argv=None):
     ap.add_argument("--loose", action="store_true")
     ap.add_argument("--strict", action="store_true")       # the default now; kept for old scripts
     ap.add_argument("--loose-calls", action="store_true")
+    ap.add_argument("--focus", type=float, default=0.75)
+    ap.add_argument("--no-focus", dest="focus", action="store_const", const=0.0)
     ap.add_argument("--keep", action="store_true")
     ap.add_argument("--status", type=float, default=60)
     ap.add_argument("--max-dups", type=int, default=5000)
@@ -2017,6 +2165,10 @@ def main(argv=None):
             sys.exit(f"permuter: {args.symbol} is not in the object")
         search = Search(args, func, ship, log)
         search.note(f"original {sc}: {summary}")
+        if sc and args.focus > 0:
+            hot = search.learn(func.source(), obj)
+            search.note(f"focus {args.focus}: {len(hot)} hot line(s)" +
+                        ("" if hot else " (no line numbers: no focus)"))
         search.best = (sc, func.source(), summary)
         search.seen[hashlib.sha1(re.sub(r"\s+", " ", func.source()).encode()).hexdigest()] = sc
         orig_sc = sc

@@ -60,6 +60,23 @@ the register diff of that form is smaller. A stack layout difference
 (only the frame offsets differ) has a mnemonic diff of 0 and a score of
 (the number of instructions with a different offset) + 1.
 
+## 2a. Focus
+
+The workers compile with `/Zd`: COFF line numbers (VC6 makes the same
+code with and without it). For each form that it compiles, the permuter
+maps the instructions that differ from retail to their source lines (the
+"hot" lines). With the probability `--focus` (default 0.75), a mutation
+must change a hot line or a line next to one: the permuter makes up to 12
+mutations without a compile and takes the first that does. A focused
+mutation has `*` after its name in the log. `--no-focus` turns it off.
+
+Benchmark (six near functions of `dfbhd.exe` that the farm made identical,
+from their old source, two seeds, at most 1000 compiles): with focus 9 of
+12 runs reached identical, without focus 8. Focus solved the two largest
+functions (`SetStatFields`, 550 bytes, and `ThrowTeamGrenade`, 491 bytes)
+once each; without focus neither was solved. On the small functions focus
+did not help: their whole body is near the difference.
+
 ## 3. The mutations
 
 | Name | Change |
