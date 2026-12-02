@@ -79,6 +79,11 @@ the register diff of that form is smaller. A stack layout difference
 | `cast` | Remove a C-style cast, or add one to an arithmetic type (not a pointer or reference type). |
 | `hoist` | Put a call argument, a member or an operand with `->`, `.` or a call into a new local before its statement. The type is one of the types of the parameters, the locals, the return value and `--types`. A wrong type does not compile, or does not give the retail code. |
 | `decl_order` | `int a, b;` to `int b, a;` or to `int a; int b;`; change the order of a constructor's member initializers. |
+| `type` | The type of an integer local: `int` to `unsigned int` or `short`, and back. (An `unsigned` counter gives `jb` for `jl`; a `short` local gives `movsx` loads.) |
+| `shift` | `x << n` to `(x) * 2^n`, and `x * 2^n` to `(x) << n`. VC6 folds some of these forms into masks and keeps others. |
+| `fzero` | `= 0;` to `= 0.0f;` for a field or a float local, and back. An int zero can make VC6 keep a zero in a register for all zero stores; `0.0f` gives an immediate. |
+| `ternary` | `x = c ? a : b;` to `if (c) x = a; else x = b;`, and back. |
+| `compound` | `x op= e;` to `x = x op (e);`, and back (`x` without calls or `++`/`--`). |
 
 A mutation that does not compile costs one compile and is then ignored.
 The permuter remembers each form that it compiled (with the white space
@@ -271,6 +276,9 @@ about 9 hours on 16 processors.
 - The smallest near functions (bit fields, one register swap) did not
   move. Most of the identical results were functions of 40 to 350
   bytes.
+- After the run, the mutations `type`, `shift`, `fzero`, `ternary` and
+  `compound` were added: each one is a source change that made near
+  functions of `dfbhd.exe` identical by hand.
 - The run found three faults of the permuter, now fixed: a statement
   added in front of the body of an `if` without braces left the `if`;
   `cast` put pointer casts in front of integers; `swap` swapped calls.

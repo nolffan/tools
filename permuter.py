@@ -1281,11 +1281,200 @@ def m_hoist(v, rng, opts):
                       (a, b, f"permTmp{n}")])
 
 
+# --- mutations from the levers found by hand (dfbhd's VC6 facts) ---------
+
+_TYPE_SWAP = {"int": ["unsigned int", "short"], "unsigned int": ["int"], "unsigned": ["int"],
+              "short": ["int"], "unsigned short": ["short", "int"]}
+
+
+def m_type(v, rng, opts):
+    """The type of a local that is an integer: int <-> unsigned int,
+    int <-> short. (A loop counter as unsigned gives `jb` for `jl`; a
+    short local gives movsx loads.)"""
+    c = []
+    for s in walk([v.body]):
+        d = decl_info(v, s)
+        if not d:
+            continue
+        ty = [t.text for t in v.toks[s.a:d[0]]]
+        if any(t in ("*", "&", "static", "const", "volatile") for t in ty):
+            continue
+        key = " ".join(ty)
+        if key in _TYPE_SWAP:
+            c.append((s.a, d[0] - 1, key))
+    if not c:
+        return None
+    a, b, key = rng.choice(c)
+    return v.replace([(a, b, rng.choice(_TYPE_SWAP[key]))])
+
+
+def _int_literal(text):
+    try:
+        return int(text, 0) if re.fullmatch(r"0[xX][0-9a-fA-F]+|[0-9]+", text) else None
+    except ValueError:
+        return None
+
+
+def m_shift(v, rng, opts):
+    """x << n  <->  x * 2^n (n a number). VC6 folds some forms into masks
+    and keeps others (`(a & 0x7fff) * 0x10000` against `<< 16`)."""
+    c = []
+    for st in walk([v.body]):
+        if st.kind != "simple":
+            continue
+        lo, hi = st.a, st.b - 1
+        for k in range(lo + 1, hi):
+            t = v.toks[k].text
+            if t not in ("<<", "*") or not is_binary(v, k):
+                continue
+            rb = right_operand(v, k, hi)
+            if rb != k + 1 or v.toks[k + 1].kind != "num":
+                continue
+            n = _int_literal(v.toks[k + 1].text)
+            if n is None:
+                continue
+            la = left_operand(v, k, lo)
+            if la is None or la >= k:
+                continue
+            left = v.text(la, k - 1)
+            if t == "<<" and 0 < n < 31:
+                c.append((la, k + 1, f"(({left}) * 0x{1 << n:x})"))
+            elif t == "*" and n > 1 and n & (n - 1) == 0:
+                c.append((la, k + 1, f"(({left}) << {n.bit_length() - 1})"))
+    if not c:
+        return None
+    a, b, text = rng.choice(c)
+    return v.replace([(a, b, text)])
+
+
+def m_fzero(v, rng, opts):
+    """A store of zero: `= 0;` <-> `= 0.0f;` where the target is a field
+    (. or ->) or a float local. An int 0 can make VC6 keep a zero in a
+    register for every zero store; 0.0f gives an immediate."""
+    floats = set()
+    for s in walk([v.body]):
+        d = decl_info(v, s)
+        if d and any(v.toks[k].text in ("float", "double") for k in range(s.a, d[0])):
+            floats.update(d[1])
+    c = []
+    for s in walk([v.body]):
+        if s.kind != "simple" or s.b - s.a < 3:
+            continue
+        if v.toks[s.b - 2].text != "=" or v.toks[s.b].text != ";":
+            continue
+        val = v.toks[s.b - 1].text
+        lhs = [t.text for t in v.toks[s.a:s.b - 2]]
+        if not (("." in lhs or "->" in lhs) or (len(lhs) == 1 and lhs[0] in floats)):
+            continue
+        if val == "0":
+            c.append((s.b - 1, "0.0f"))
+        elif val in ("0.0f", "0.0", "0.f"):
+            c.append((s.b - 1, "0"))
+    if not c:
+        return None
+    k, text = rng.choice(c)
+    return v.replace([(k, k, text)])
+
+
+def m_ternary(v, rng, opts):
+    """x = c ? a : b;  <->  if (c) x = a; else x = b;"""
+    c = []
+    for s in walk([v.body]):
+        if s.kind == "simple":
+            # an assignment whose right side is one ?: at depth 0
+            eq = q = col = None
+            j = s.a
+            while j < s.b:
+                t = v.toks[j].text
+                if t in OPEN:
+                    j = match_close(v.toks, j) + 1
+                    continue
+                if t == "=" and eq is None:
+                    eq = j
+                elif t == "?" and eq is not None:
+                    if q is not None:
+                        eq = None
+                        break
+                    q = j
+                elif t == ":" and q is not None and col is None:
+                    col = j
+                j += 1
+            if eq and q and col and eq > s.a and q > eq + 1 and col > q + 1 and s.b - 1 > col:
+                lhs = v.text(s.a, eq - 1)
+                if "(" in lhs or "++" in lhs or "--" in lhs:
+                    continue
+                ind = v.line_indent(s.a)
+                txt = (f"if ({v.text(eq + 1, q - 1)})\n{ind}\t{lhs} = {v.text(q + 1, col - 1)};\n"
+                       f"{ind}else\n{ind}\t{lhs} = {v.text(col + 1, s.b - 1)};")
+                c.append((s, v.braced(s, txt)))
+        elif s.kind == "if" and s.els is not None:
+            arms = []
+            for arm in (s.then, s.els):
+                if arm.kind == "block" and len(arm.body) == 1:
+                    arm = arm.body[0]
+                arms.append(arm)
+            ok = True
+            parts = []
+            for arm in arms:
+                if arm.kind != "simple":
+                    ok = False
+                    break
+                eqs = [k for k in range(arm.a, arm.b) if v.toks[k].text == "="]
+                if len(eqs) != 1:
+                    ok = False
+                    break
+                parts.append((v.text(arm.a, eqs[0] - 1), v.text(eqs[0] + 1, arm.b - 1)))
+            if ok and parts[0][0] == parts[1][0] and "(" not in parts[0][0]:
+                cond = v.text(s.cond[0] + 1, s.cond[1] - 1)
+                c.append((s, f"{parts[0][0]} = ({cond}) ? {parts[0][1]} : {parts[1][1]};"))
+    if not c:
+        return None
+    s, text = rng.choice(c)
+    return v.replace([(s.a, s.b, text)])
+
+
+_COMPOUND = ("+", "-", "*", "|", "&", "^", "<<", ">>")
+
+
+def m_compound(v, rng, opts):
+    """x op= e;  <->  x = x op (e);  (x without calls or ++/--)."""
+    c = []
+    for s in walk([v.body]):
+        if s.kind != "simple" or s.b - s.a < 3:
+            continue
+        toks = v.toks
+        k = next((j for j in range(s.a, s.b) if toks[j].text.endswith("=")
+                  and toks[j].text[:-1] in _COMPOUND), None)
+        if k is not None and k > s.a:
+            lhs = v.text(s.a, k - 1)
+            if any(t.text in ("(", "++", "--") for t in toks[s.a:k]):
+                continue
+            c.append((s, f"{lhs} = {lhs} {toks[k].text[:-1]} ({v.text(k + 1, s.b - 1)});"))
+            continue
+        eq = next((j for j in range(s.a, s.b) if toks[j].text == "="), None)
+        if eq is None or eq == s.a or any(t.text in ("(", "++", "--") for t in toks[s.a:eq]):
+            continue
+        n = eq - s.a
+        if [t.text for t in toks[eq + 1:eq + 1 + n]] != [t.text for t in toks[s.a:eq]]:
+            continue
+        op = eq + 1 + n
+        if op >= s.b or toks[op].text not in _COMPOUND or not is_binary(v, op):
+            continue
+        if right_operand(v, op, s.b - 1) != s.b - 1:
+            continue
+        c.append((s, f"{v.text(s.a, eq - 1)} {toks[op].text}= {v.text(op + 1, s.b - 1)};"))
+    if not c:
+        return None
+    s, text = rng.choice(c)
+    return v.replace([(s.a, s.b, text)])
+
+
 MUTATIONS = [
     (m_swap, 4), (m_decl_split, 1), (m_decl_merge, 1), (m_decl_move, 2),
     (m_return_temp, 1), (m_temp_inline, 1), (m_split_expr, 1),
     (m_commute, 3), (m_incdec, 1), (m_not, 2), (m_loop, 1), (m_if, 2),
     (m_cast, 1), (m_decl_order, 1), (m_hoist, 2),
+    (m_type, 1), (m_shift, 1), (m_fzero, 1), (m_ternary, 1), (m_compound, 1),
 ]
 
 

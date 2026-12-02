@@ -53,7 +53,8 @@ float CThing::Update(const int *p, int n)
 }
 """
 
-OPTS = types.SimpleNamespace(loose=False, strict=False)
+OPTS = types.SimpleNamespace(loose=False, strict=False, loose_calls=False)
+LOOSE_CALLS = types.SimpleNamespace(loose=False, strict=False, loose_calls=True)
 
 
 def balanced(src):
@@ -105,11 +106,11 @@ class Mutations(unittest.TestCase):
         self.f = permuter.Func(SAMPLE, "CThing::Update")
         self.src = self.f.source()
 
-    def apply(self, m, seed=1, n=40):
+    def apply(self, m, seed=1, n=40, opts=OPTS, src=None, f=None):
         rng = random.Random(seed)
         outs = set()
         for _ in range(n):
-            r = m(permuter.View(self.src, self.f), rng, OPTS)
+            r = m(permuter.View(src or self.src, f or self.f), rng, opts)
             if r is not None:
                 outs.add(r)
         return outs
@@ -122,15 +123,57 @@ class Mutations(unittest.TestCase):
                 permuter.View(r, self.f)          # still parses
 
     def test_swap(self):
-        outs = self.apply(permuter.m_swap)
+        outs = self.apply(permuter.m_swap, opts=LOOSE_CALLS)
         self.assertTrue(any("DoB(n);\n\tDoA(p);" in r for r in outs))
 
-    def test_strict_swap(self):
-        strict = types.SimpleNamespace(loose=False, strict=True)
-        rng = random.Random(1)
-        for _ in range(40):
-            r = permuter.m_swap(permuter.View(self.src, self.f), rng, strict)
-            self.assertFalse(r and "DoB(n);\n\tDoA(p);" in r)
+    def test_no_call_swap_by_default(self):
+        # the score masks call targets: two swapped calls could match
+        # retail and call the wrong functions
+        for r in self.apply(permuter.m_swap, n=80):
+            self.assertNotIn("DoB(n);\n\tDoA(p);", r)
+
+    def _one(self, text, name):
+        f = permuter.Func(text, name)
+        return f.source(), f
+
+    def test_return_temp_braces_a_bare_body(self):
+        src, f = self._one("int F(int a, int b)\n{\n\tif (a)\n\t\treturn a + b;\n\treturn 0;\n}\n", "F")
+        outs = self.apply(permuter.m_return_temp, src=src, f=f, n=60)
+        self.assertTrue(outs)
+        for r in outs:
+            if "permRet" in r and "return a + b" not in r:
+                self.assertRegex(r, r"if \(a\)\s*\{")
+
+    def test_cast_adds_no_pointer_cast(self):
+        src, f = self._one("int F(char *p, int c)\n{\n\treturn (int)(char *)p + c;\n}\n", "F")
+        for r in self.apply(permuter.m_cast, src=src, f=f, n=200):
+            self.assertNotIn("(char *)c", r)
+
+    def test_type(self):
+        src, f = self._one("int F(int n)\n{\n\tint i;\n\tfor (i = 0; i < n; i++)\n\t\tG(i);\n\treturn 0;\n}\n", "F")
+        outs = self.apply(permuter.m_type, src=src, f=f)
+        self.assertTrue(any("unsigned int i;" in r for r in outs))
+
+    def test_shift(self):
+        src, f = self._one("int F(int a, int b)\n{\n\tint x;\n\tx = a + b << 16;\n\treturn x;\n}\n", "F")
+        outs = self.apply(permuter.m_shift, src=src, f=f)
+        self.assertIn("((a + b) * 0x10000)", "".join(outs))
+
+    def test_fzero(self):
+        src, f = self._one("void F(T *p)\n{\n\tp->x = 0;\n\tp->y = 0.0f;\n}\n", "F")
+        outs = "".join(self.apply(permuter.m_fzero, src=src, f=f))
+        self.assertIn("p->x = 0.0f;", outs)
+        self.assertIn("p->y = 0;", outs)
+
+    def test_ternary(self):
+        src, f = self._one("int F(int c, int a, int b)\n{\n\tint x;\n\tx = c ? a : b;\n\treturn x;\n}\n", "F")
+        outs = "".join(self.apply(permuter.m_ternary, src=src, f=f))
+        self.assertRegex(outs, r"if \(c\)\s*x = a;\s*else\s*x = b;")
+
+    def test_compound(self):
+        src, f = self._one("int F(int a, int b)\n{\n\ta += b;\n\treturn a;\n}\n", "F")
+        outs = "".join(self.apply(permuter.m_compound, src=src, f=f))
+        self.assertIn("a = a + (b);", outs)
 
     def test_commute(self):
         outs = self.apply(permuter.m_commute, n=200)
@@ -261,6 +304,7 @@ class End2End(unittest.TestCase):
             rc = permuter.main(["--repo", repo, "--obj", "src/tiny.obj", "--symbol", "?Tiny@@YAHH@Z",
                                 "--func", "Tiny", "--target-obj", target, "--mount", f"{tc}:/tc",
                                 "--docker-image", image, "--workers", "2", "--time", "300",
+                                "--loose-calls",
                                 "--seed", "1", "--out", out])
             self.assertEqual(rc, 0)
             with open(os.path.join(out, "best.cpp")) as f:
