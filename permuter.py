@@ -1500,13 +1500,62 @@ def m_pad(v, rng, opts):
     return v.replace([(first, first - 1, f"int permPad{n} = {init};\n{ind}")])
 
 
+def _pointer_names(v):
+    """The names of the pointer parameters and locals of the function."""
+    names = {n for t, n in zip(v.func.param_types, v.func.param_names) if "*" in t}
+    for s in walk([v.body]):
+        d = decl_info(v, s)
+        if d and any(v.toks[k].text == "*" for k in range(s.a, d[0])):
+            names.update(d[1])
+    return names
+
+
+def m_trace(v, rng, opts):
+    """After a statement that uses a pointer p, add a branch that is never
+    taken and that uses p:
+        { extern void PermTraceSink(const void *); int permTrace0 = 0;
+          if (permTrace0) PermTraceSink(p); }
+    or remove one that the permuter added. Only VC6's back end removes such
+    a branch, and it decides which increments of p to keep before that: so
+    retail's dead increments of a pointer that walks a buffer stay
+    (guides/10_upgrading_nears.md, "Dead pointer increments"). No call is
+    emitted."""
+    toks = v.toks
+    traces = [s for s in walk([v.body]) if s.kind == "block"
+              and any(toks[k].text == "PermTraceSink" for k in range(s.a, s.b))]
+    if traces and rng.random() < 0.4:
+        s = rng.choice(traces)
+        return v.replace([(s.a, s.b, "")])
+    ptrs = _pointer_names(v)
+    if not ptrs:
+        return None
+    c = []
+    for blk in blocks([v.body]):
+        for st in blk.body:
+            if st.kind != "simple":
+                continue
+            used = {toks[k].text for k in range(st.a, st.b) if toks[k].kind == "id"} & ptrs
+            for p in used:
+                c.append((st, p))
+    if not c:
+        return None
+    st, p = rng.choice(c)
+    n = 0
+    while f"permTrace{n}" in v.src:
+        n += 1
+    ind = v.line_indent(st.a)
+    trace = (f"{{ extern void PermTraceSink(const void *); int permTrace{n} = 0; "
+             f"if (permTrace{n}) PermTraceSink({p}); }}")
+    return v.replace([(st.a, st.b, v.text(st.a, st.b) + "\n" + ind + trace)])
+
+
 MUTATIONS = [
     (m_swap, 4), (m_decl_split, 1), (m_decl_merge, 1), (m_decl_move, 2),
     (m_return_temp, 1), (m_temp_inline, 1), (m_split_expr, 1),
     (m_commute, 3), (m_incdec, 1), (m_not, 2), (m_loop, 1), (m_if, 2),
     (m_cast, 1), (m_decl_order, 1), (m_hoist, 2),
     (m_type, 1), (m_shift, 1), (m_fzero, 1), (m_ternary, 1), (m_compound, 1),
-    (m_pad, 1),
+    (m_pad, 1), (m_trace, 1),
 ]
 
 

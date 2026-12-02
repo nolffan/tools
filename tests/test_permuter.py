@@ -180,6 +180,16 @@ class Mutations(unittest.TestCase):
         back = self.apply(permuter.m_pad, src=f2.source(), f=f2, n=60)
         self.assertTrue(any("permPad" not in r for r in back))
 
+    def test_trace(self):
+        src, f = self._one("int F(char *msg)\n{\n\tchar *p = msg;\n\tint a;\n\tp += 4;\n\ta = *(int *)(p - 4);\n\treturn a;\n}\n", "F")
+        outs = self.apply(permuter.m_trace, src=src, f=f, n=60)
+        self.assertTrue(any("if (permTrace0) PermTraceSink(p); }" in r for r in outs))
+        traced = next(r for r in outs if "PermTraceSink" in r)
+        self.assertTrue(balanced(traced))
+        f2 = permuter.Func(f.with_source(traced), "F")
+        back = self.apply(permuter.m_trace, src=f2.source(), f=f2, n=60)
+        self.assertTrue(any("PermTraceSink" not in r for r in back))
+
     def test_compound(self):
         src, f = self._one("int F(int a, int b)\n{\n\ta += b;\n\treturn a;\n}\n", "F")
         outs = "".join(self.apply(permuter.m_compound, src=src, f=f))

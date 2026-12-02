@@ -102,6 +102,7 @@ did not help: their whole body is near the difference.
 | `ternary` | `x = c ? a : b;` to `if (c) x = a; else x = b;`, and back. |
 | `compound` | `x op= e;` to `x = x op (e);`, and back (`x` without calls or `++`/`--`). |
 | `pad` | Add a dead local with an initializer at the top of the body (`int permPad0 = n * 2;`), or remove one that the permuter added. VC6's inline budget counts the source before optimisation, so a larger function inlines more of its calls (guide 10, "The inline budget"). |
+| `trace` | After a statement that uses a pointer `p`, add a branch that is never taken and that uses `p` (`{ extern void PermTraceSink(const void *); int permTrace0 = 0; if (permTrace0) PermTraceSink(p); }`), or remove one that the permuter added. Only the back end removes the branch, so the dead increments of `p` before it stay, as in retail's message readers (guide 10, "Dead pointer increments"). No call is emitted. |
 
 A mutation that does not compile costs one compile and is then ignored.
 The permuter remembers each form that it compiled (with the white space
