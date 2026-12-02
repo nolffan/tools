@@ -356,6 +356,47 @@ What to do:
 4. For the C++ library, try a `const_iterator`, or one more call of a
    small inline member, in the caller.
 
+### Dead pointer increments: a branch that only the back end removes
+
+A function that walks a buffer with a pointer (`p += n; v = *(T *)(p - n);`,
+a message reader, a parser) can be near because retail keeps increments
+that are dead: the last `add` of the pointer before it is no longer used,
+or address forms such as `lea 2(p); movsx -2(p)` where our build folds the
+additions into the addresses.
+
+The cause (proved on Delta Force: Black Hawk Down's network code,
+2026-12): the original source used the pointer in a branch that is never
+taken, but that only VC6's BACK END removes. The back end decides which
+increments to keep before it removes that branch, so every increment in
+front of the branch stays, as in retail. Debug tracing that is off at run
+time is a likely original.
+
+The form that works:
+
+```c
+void MsgReadTrace(const void *p);     /* never defined: no call is emitted */
+#define MSGTRACE(p) { int msgtrace = 0; if (msgtrace) MsgReadTrace(p); }
+```
+
+- Read each field into a local with the pointer form, put `MSGTRACE(p)`
+  after the last read, then use the values.
+- Write the last read with the pointer form too, even if nothing reads
+  after it.
+- The same dead use of an end pointer (`MSGTRACE(end)`) keeps an
+  `end - p` that our build folds to a constant size.
+
+These do not work, because the FRONT END removes the branch (or because
+they change the code in other ways): `if (0)`, a `const` or `static const`
+flag, `0 && f(p)`, `if (x & 0)`, a C file instead of C++, `register`, a
+static or global pointer, a struct cursor, `unsigned` or `int` arithmetic
+on the address, unused reads, `(void)p`, volatile reads and
+`#pragma optimize`. Note: `if (0) f(p)` does keep the increments, but
+only in the FIRST function of a file; a test file with one function can
+mislead you.
+
+In loops, doing the address arithmetic on an unsigned number
+(`*(T *)((unsigned)(p += n) - n)`) keeps each `add` after its read.
+
 ## Before writing a near up
 
 Run the cheap checks, in this order. Each is one command and rules out a whole
