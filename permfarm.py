@@ -4,7 +4,7 @@ unattended, a few at a time. Guide: guides/22_permuter.md, section 7.
 
   permfarm.py list --target <label> --image <retail image>
                    --src <dir>[,<dir>...] --objs '<glob>'
-  permfarm.py run [--jobs 4] [--workers 3] [--time 600]
+  permfarm.py run [--jobs 4] [--workers 3] [--time 600] [-- <permuter arguments>]
   permfarm.py report               the results, identical first
 
 Run it from the root of the game repository (it reads out/progress/ and
@@ -148,6 +148,8 @@ def opt(argv, name, default):
 
 
 def cmd_run(argv):
+    extra = argv[argv.index("--") + 1:] if "--" in argv else []
+    argv = argv[:argv.index("--")] if "--" in argv else argv
     jobs, workers, secs = opt(argv, "--jobs", 4), opt(argv, "--workers", 3), opt(argv, "--time", 600)
     queue = list(csv.DictReader(open(os.path.join(OUT, "queue.tsv")), delimiter="\t"))
     todo = [q for q in queue if not os.path.exists(os.path.join(RUNS, q["addr"], "result.txt"))]
@@ -163,7 +165,7 @@ def cmd_run(argv):
                 cmd = ["python3", "-I", os.path.join(HERE, "permuter.py"), "--repo", REPO, "--obj", q["obj"],
                        "--symbol", q["symbol"], "--addr", q["addr"], "--func", q["name"],
                        "--line", q["line"], "--image", q["image"], "--end", "+" + q["size"],
-                       "--workers", str(workers), "--time", str(secs), "--out", d]
+                       "--workers", str(workers), "--time", str(secs), "--out", d] + extra
                 log = open(os.path.join(d, "run.txt"), "w")
                 running[q["addr"]] = (subprocess.Popen(cmd, cwd=REPO, stdout=log, stderr=subprocess.STDOUT), q, log)
             time.sleep(5)

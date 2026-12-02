@@ -246,7 +246,22 @@ ext/tools/permfarm.py report
   and errors.
 
 Do not change the sources while the farm runs: it compiles them, and a
-form that it finds is a diff against the source as it was.
+form that it finds is a diff against the source as it was. To work on
+the sources at the same time, run the farm on a copy of the built
+repository (its sources, its objects with their `.cmd` files, its Wine
+drives, `ext/`, `progress/`, `out/reference/` and `out/progress/`), and
+give the build image by name, because the permuter takes the image name
+from the repository's name:
+
+```
+rsync -a --exclude out --exclude .git ~/src/game/ /var/tmp/game-snap/
+rsync -a ~/src/game/out/reference ~/src/game/out/progress /var/tmp/game-snap/out/
+cd /var/tmp/game-snap && ext/tools/permfarm.py list ... && \
+    ext/tools/permfarm.py run --jobs 5 --workers 3 --time 480 -- --docker-image game-build
+```
+
+The diffs apply to the real repository as well, if its function has not
+changed since the copy.
 
 To use the results:
 
