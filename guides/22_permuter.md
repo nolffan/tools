@@ -178,6 +178,11 @@ hand.
   swap two statements that both call a function (unless `--loose-calls`).
   Always run the project's call check (`callcheck.py`) on an identical
   form. Read the diff for globals that changed places.
+- A form can score 0 and still be wrong: a path that returns no value
+  scores 0 when the value is by chance in `eax`. The permuter refuses a
+  candidate whose compile has more warnings C4715, C4716, C4035 (no
+  return value) or C4700 (a local used before it is set) than the
+  original. Read every identical form for what it does all the same.
 - A form that is better but not identical can be wrong code: a mutation
   is a rewrite that keeps the meaning only as far as the tokenizer can
   see. Use such a form as a hint, never as source.

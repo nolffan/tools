@@ -1912,9 +1912,27 @@ class Worker:
         self.obj = os.path.join(self.dir, "out", "t.obj")
         self.shell = cmd.shell("z:\\scratch\\out\\t.obj", zd=getattr(args, "focus", 0) > 0)
 
+    # Warnings that say a candidate does not do what the original does: a
+    # path that returns no value (C4715, C4716, C4035) or a local used
+    # before it is set (C4700). The code can still score 0 -- the value is
+    # by chance in eax -- but the source would be wrong. A candidate is
+    # refused when it has more of one of them than the original
+    # (`baseline`, set from the original's compile; other functions of the
+    # file can have them too).
+    BAD_WARNINGS = re.compile(r"warning (C4715|C4716|C4035|C4700)\b")
+    baseline = None
+
+    @classmethod
+    def bad_warnings(cls, out):
+        counts = {}
+        for m in cls.BAD_WARNINGS.finditer(out):
+            counts[m.group(1)] = counts.get(m.group(1), 0) + 1
+        return counts
+
     def compile(self, text):  # noqa: the command adds /Zd unless --no-focus
         """Compile `text` (the whole source file); the object path, or None
-        and the compiler's output."""
+        and the compiler's output. A candidate with a new warning of
+        BAD_WARNINGS is refused (None)."""
         with open(self.src, "w", newline="") as f:   # in place: the bind mount
             f.write(text)
         out = ""
@@ -1928,6 +1946,11 @@ class Worker:
                 return None, "timeout"
             out = r.stdout + r.stderr
             if r.returncode == 0 and os.path.exists(self.obj):
+                if Worker.baseline is not None:
+                    bad = Worker.bad_warnings(out)
+                    new = [w for w, n in bad.items() if n > Worker.baseline.get(w, 0)]
+                    if new:
+                        return None, out + "\npermuter: refused, new warning " + ", ".join(sorted(new))
                 return self.obj, out
             if not re.search(r"error C10(01|60)", out):
                 break
@@ -2234,6 +2257,7 @@ def main(argv=None):
         obj, out = workers[0].compile(orig)
         if obj is None:
             sys.exit("permuter: the original does not compile:\n" + out[-3000:])
+        Worker.baseline = Worker.bad_warnings(out)
         sc, summary = score(ship, obj, args.symbol)
         if sc is None:
             sys.exit(f"permuter: {args.symbol} is not in the object")

@@ -250,6 +250,21 @@ class Mutations(unittest.TestCase):
         self.assertIn(self.src.replace("m_nCount = n * 2;", "m_nCount = n;\n\tm_nCount *= 2;"), outs)
 
 
+class Warnings(unittest.TestCase):
+    """A candidate with a new 'no return value' or 'uninitialised' warning
+    is refused: its code can score 0 by chance (the value is in eax)."""
+
+    def test_count(self):
+        out = ("file.c(327) : warning C4715: 'f' : not all control paths return a value\n"
+               "file.c(400) : warning C4715: 'g' : not all control paths return a value\n"
+               "file.c(12) : warning C4700: local variable 'x' used without having been initialized\n"
+               "file.c(13) : warning C4244: '=' : conversion from 'int' to 'char'\n")
+        self.assertEqual(permuter.Worker.bad_warnings(out), {"C4715": 2, "C4700": 1})
+
+    def test_none(self):
+        self.assertEqual(permuter.Worker.bad_warnings("t.c\n"), {})
+
+
 class CommandLine(unittest.TestCase):
     CMD = ("cd src/Game/ObjectDLL/TRON && WINEPREFIX=/repo/out/release-tree/.wine/drives "
            "INCLUDE='t:\\msvc\\INCLUDE;s:\\x' wine /repo/out/release-tree/ext/toolchains/"
