@@ -2681,6 +2681,18 @@ def _verify_datarefs(tgt, label, matched, paired, funcs, from_lib, rkinds,
         j = bisect.bisect_right(saddr, a)
         return saddr[j] if j < len(saddr) else a + 4
 
+    addr_of = {}
+    for a, s in syms:
+        addr_of.setdefault(s, a)
+
+    def outside(sym, ov):
+        """ov is outside the symbol a relocation names: an array's end
+        (`&t[n]`), or an index that the compiler folded below the start
+        (`t[i - 1]`). Such an address can be another global's in one
+        image and not in the other: it is no evidence of what it is."""
+        b = addr_of.get(sym)
+        return b is not None and not b <= ov < sym_end(b)
+
     # our link's /OPT:ICF: one address, several functions
     names_at = {}
     for a, s in syms:
@@ -3024,10 +3036,13 @@ def _verify_datarefs(tgt, label, matched, paired, funcs, from_lib, rkinds,
                 owner(sv))
         if others:
             return "unproven", None, "the rows that name it disagree"
-        # named by this row only: the reverse (another of ours is there)
-        if not otva <= ov < otva + otvs:
+        # named by this row only: the reverse (another of ours is there).
+        # Not for an operand outside its symbol, nor against one (outside).
+        if not otva <= ov < otva + otvs and not outside(sym, ov):
             for y, rs in rev.get(sv, {}).items():
                 if y == key or not rs - {sa}:
+                    continue
+                if isinstance(y, tuple) and outside(y[0], y[1]):
                     continue
                 w, _o = vote(fwd, y, sa)
                 ya = y[1] if isinstance(y, tuple) else y
