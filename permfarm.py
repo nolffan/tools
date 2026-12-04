@@ -67,8 +67,11 @@ def source_index(srcdirs):
                 t = lines[j].lstrip()
                 if not t or t.startswith(("//", "/*", "*", "#")):
                     continue
+                code = re.sub(r"//.*$", "", t).rstrip()
+                if code.endswith(";"):
+                    continue        # a declaration above the definition
                 mm = re.search(r"((?:[A-Za-z_]\w*::)?~?[A-Za-z_]\w*)\s*\(", lines[j])
-                if mm and not t.rstrip().endswith(";"):
+                if mm:
                     idx.setdefault(int(m.group(1), 16), (fn, mm.group(1), j + 1))
                 break
     return idx

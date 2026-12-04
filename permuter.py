@@ -306,6 +306,13 @@ def blocks(stmts):
 # ---------------------------------------------------------------------------
 # The function in its file
 
+# Source files are read and written byte for byte: Latin-1 maps each byte to
+# one character and back, so a file keeps its own encoding (ASCII, UTF-8,
+# Windows-1252) and the raw bytes that some string literals hold (dfbhd's
+# pilot.cpp: "\xed\xf2\x1e\xfc"), which no other encoding could decode or
+# keep. The mutations write ASCII only.
+SRC_ENCODING = "latin-1"
+
 class Func:
     """The function being permuted. text[hs:be+1] is its definition, from
     the first token of its qualified name to the closing brace of its body.
@@ -321,6 +328,9 @@ class Func:
         for k, p in enumerate(parts):
             if k:
                 want.append("::")
+            if p.startswith("~"):           # a destructor: "~" is a token of its own
+                want.append("~")
+                p = p[1:]
             want.append(p)
         hits = []
         for i in range(len(ftoks) - len(want)):
@@ -1892,7 +1902,7 @@ class Worker:
                        check=True)
         self.src = os.path.join(self.dir, "src", os.path.basename(cmd.container_source()))
         os.makedirs(os.path.dirname(self.src), exist_ok=True)
-        with open(self.src, "w", newline="") as f:
+        with open(self.src, "w", newline="", encoding=SRC_ENCODING) as f:
             f.write(orig_text)
         self.name = f"permuter-{os.getpid()}-{idx}"
         vols = ["-v", f"{os.path.abspath(args.repo)}:/repo:ro",
@@ -1933,7 +1943,7 @@ class Worker:
         """Compile `text` (the whole source file); the object path, or None
         and the compiler's output. A candidate with a new warning of
         BAD_WARNINGS is refused (None)."""
-        with open(self.src, "w", newline="") as f:   # in place: the bind mount
+        with open(self.src, "w", newline="", encoding=SRC_ENCODING) as f:   # in place: the bind mount
             f.write(text)
         out = ""
         for _ in range(3):
@@ -2145,9 +2155,9 @@ def simplify(w, func, ship, args, src, sc, summary, note):
 
 def write_best(args, func, src):
     text = func.with_source(src)
-    with open(os.path.join(args.out, "best.cpp"), "w", newline="") as f:
+    with open(os.path.join(args.out, "best.cpp"), "w", newline="", encoding=SRC_ENCODING) as f:
         f.write(text)
-    with open(os.path.join(args.out, "best.diff"), "w", newline="") as f:
+    with open(os.path.join(args.out, "best.diff"), "w", newline="", encoding=SRC_ENCODING) as f:
         f.write(make_diff(args, func.text, text))
 
 
@@ -2232,7 +2242,7 @@ def main(argv=None):
         sys.exit(f"permuter: the source {csrc} is not under /repo")
     host_src = os.path.join(args.repo, os.path.relpath(csrc, "/repo"))
     args.source_rel = os.path.relpath(csrc, cmd.root)
-    with open(host_src, newline="") as f:
+    with open(host_src, newline="", encoding=SRC_ENCODING) as f:
         orig = f.read()
     func = Func(orig, args.func, args.line)
     func.extra_types = [t.strip() for t in args.types.split(",") if t.strip()]

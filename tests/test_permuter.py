@@ -250,6 +250,38 @@ class Mutations(unittest.TestCase):
         self.assertIn(self.src.replace("m_nCount = n * 2;", "m_nCount = n;\n\tm_nCount *= 2;"), outs)
 
 
+class SourceFiles(unittest.TestCase):
+    """The permuter finds a destructor, and keeps the raw bytes of a file."""
+
+    def test_destructor(self):
+        text = "struct A { ~A(); };\nA::~A()\n{\n    g = 0;\n}\n"
+        f = permuter.Func(text, "A::~A")
+        self.assertEqual(text.count("\n", 0, f.hs) + 1, 2)
+
+    def test_raw_bytes(self):
+        raw = b'char k[] = "\xed\xf2\x1e\xfc";\nint f(void)\n{\n    return 1;\n}\n'
+        text = raw.decode(permuter.SRC_ENCODING)
+        f = permuter.Func(text, "f")
+        self.assertEqual(f.with_source(f.source()).encode(permuter.SRC_ENCODING), raw)
+
+
+class FarmIndex(unittest.TestCase):
+    """permfarm finds the definition after an address comment, not a
+    declaration with a trailing comment above it."""
+
+    def test_skip_declaration(self):
+        import permfarm
+        d = tempfile.mkdtemp()
+        try:
+            with open(os.path.join(d, "a.cpp"), "w") as f:
+                f.write("// 0x4ec4a0: saves it.\n"
+                        "extern \"C\" int Save(char *n);   // (b.cpp: void)\n"
+                        "int Save(char *n)\n{\n    return 0;\n}\n")
+            self.assertEqual(permfarm.source_index([d])[0x4ec4a0][1:], ("Save", 3))
+        finally:
+            shutil.rmtree(d)
+
+
 class Warnings(unittest.TestCase):
     """A candidate with a new 'no return value' or 'uninitialised' warning
     is refused: its code can score 0 by chance (the value is in eax)."""
