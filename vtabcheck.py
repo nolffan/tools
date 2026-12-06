@@ -1119,6 +1119,13 @@ def main():
                         # (a `$` name is numbered by the compiler, per object)
                         rec.append(("G", label, name, off, (o0 - b_) & 0xFFFFFFFF, slot_name(b_)))
                     if not (ship.tlo <= v < ship.thi) and o in dataof and dataof[o] and v not in dataof[o]:
+                        if not b_ and sym2 not in a2s.get(o, ()):
+                            # the symbol the operand names has no address of
+                            # ours (a static, a section): what lies at o is
+                            # another symbol only by place -- an array's end,
+                            # a field past the named one -- and proves nothing
+                            unverified += 1
+                            continue
                         nbad += 1
                         print("DATA  %s+0x%x (shipped 0x%08x): our 0x%08x %s stands for %s, shipped uses 0x%08x" % (
                             name, off, st, o, ",".join(a2s.get(o, [])[:1])[:60],

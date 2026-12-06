@@ -21,8 +21,9 @@ Usage:
   so a near here is source shape or a per-file flag (/O1 against /O2, /GX),
   never a revision.
 
-The shipped size comes from --end if given, else from the csv's (addr,size)
-row. Typical loop:
+The shipped size comes from --end if given, else from the scorer's extent
+(out/progress/functions.csv, as build/try.sh uses it), else from the
+csv's (addr,size) row. Typical loop:
 
   build/engine.sh server-one smgr.cpp PlaySound     # 3s rebuild+verify
   tools/fndiff.py 0x10034037 src/engine/server/Release/smgr.obj PlaySound
@@ -142,22 +143,23 @@ HINTS = [
 def reloc_offsets(obj, sym):
     """Byte offsets within `sym` that carry a relocation, from the COFF itself.
 
-    Returns an empty set if the object or symbol cannot be read, in which
-    case the caller's zero-byte heuristic still applies -- a missing mask is
-    a false difference report, never a false match.
+    Returns None if the object or symbol cannot be read: then the caller
+    falls back on the zero-byte heuristic. With the offsets known, a byte
+    of ours that is zero is compared like any other (an immediate 0x0000ff00
+    against retail's 0xffffff00 differs in bytes that are zero in ours).
     """
     try:
         sys.path.insert(0, HERE)
         from exematch import parse_obj_masked
         fns = parse_obj_masked(open(obj, "rb").read())
     except Exception:
-        return set()
+        return None
     if sym in fns:                      # an exact name before any substring
         return set(fns[sym][1])
     for name, (code, mask) in fns.items():
         if sym in name:
             return set(mask)
-    return set()
+    return None
 
 
 
@@ -241,6 +243,19 @@ def main():
         end = parse_end(opts["--end"], start)
     else:
         end = None
+        # the scorer's extent first (out/progress/functions.csv: the function
+        # table with its proven merges and splits, as try.sh uses it): the
+        # raw table can end a function at a false start inside it
+        if "--csv" not in opts:
+            label = os.path.basename(image).lower()
+            try:
+                for r in csv.DictReader(open(os.path.join(tgt_mod.REPO, "out/progress/functions.csv"))):
+                    if r["target"].lower() == label and r["function"] == "sub_%x" % start:
+                        end = start + int(r["size"])
+                        break
+            except (OSError, KeyError, ValueError):
+                end = None
+    if end is None and "--end" not in opts:
         try:
             for r in csv.DictReader(open(csvpath)):
                 if int(r["addr"], 16) == start:
@@ -283,13 +298,15 @@ def main():
     # found. So take the actual relocated offsets out of the COFF instead,
     # and keep the zero rule as a fallback for when that lookup fails.
     relmask = reloc_offsets(obj, sym)
+    zero_rule = relmask is None
+    relmask = relmask or set()
     if ship_len == ours_len and len(ship) == len(ours):
         bad = []
         pos = 0
         for (sa, sb, _, _), (oa, ob, _, _) in zip(ship, ours):
             masked = {i - pos for i in relmask if pos <= i < pos + len(ob)}
             if len(sb) != len(ob) or any(
-                    x != y and y != "00" and i not in masked
+                    x != y and not (zero_rule and y == "00") and i not in masked
                     for i, (x, y) in enumerate(zip(sb, ob))):
                 bad.append((sa, sb, oa, ob))
             pos += len(ob)
