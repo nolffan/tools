@@ -26,6 +26,9 @@ not change:
   CALL    a direct call (or a jump out of the function): our callee is paired
           with another shipped address, or the shipped callee is paired with
           another symbol of ours.
+  TWIN    as CALL, but our callee and the shipped one have the same code
+          but for addresses (one body, several globals): the pairing may be
+          crosswise, so the call is not proven wrong.
   IMPORT  a call or read through the import table: another imported name.
   DATA    an absolute address: our global is paired (by the votes of
           datarefs.csv) with another shipped address.
@@ -293,6 +296,20 @@ def main():
                 return True
         return False
 
+    def twins(sv, ov):
+        """The shipped callee and ours have the same code but for addresses
+        (RandomB/C/D: one body, three seeds): the scorer may have paired
+        them crosswise, and the call is then not proven wrong."""
+        if sv not in ssize:
+            return False
+        j = bisect.bisect_right(fa, ov)
+        oend = fa[j] if j < len(fa) else ov + 0x1000
+        a = strip_pad(body(sins, sia, sv, sv + ssize[sv]))
+        b = strip_pad(body(oins, oia, ov, oend))
+        in_s = lambda v: in_image(sp, v) or in_image(op_, v)
+        return len(a) == len(b) and all(
+            vshape(x[1], x[2], in_s) == vshape(y[1], y[2], in_s) for x, y in zip(a, b))
+
     def cmp_addr(sv, ov, mn, kind_hint):
         """None if they agree (or nothing is known), else (kind, detail)."""
         if sv in s_imp or ov in o_imp:
@@ -304,6 +321,8 @@ def main():
             n = ours2sym[ov]
             want = sym2ship.get(n)
             if want is not None and want != sv:
+                if twins(sv, ov):
+                    return "TWIN", f"ours {n} (paired with 0x{want:x}) and retail 0x{sv:x} ({ship2sym.get(sv, 'unpaired')}) have one shape: which is which is the pairing's question"
                 return "CALL", f"ours {n} (shipped 0x{want:x}), retail 0x{sv:x} ({ship2sym.get(sv, 'unpaired')})"
             if want is None and sv in ship2sym and ship2sym[sv] != n:
                 if same_code(sv, ov):
@@ -443,7 +462,7 @@ def main():
         for f in found:
             rows.append([label, f"0x{sa:08x}", sym] + f[:6])
 
-    order = ["CALL", "IMPORT", "STRING", "DATA", "CONST", "FIELD", "IMM", "BIAS"]
+    order = ["CALL", "IMPORT", "STRING", "DATA", "CONST", "FIELD", "IMM", "BIAS", "TWIN"]
     if o.get("--csv"):
         os.makedirs(os.path.dirname(o["--csv"]) or ".", exist_ok=True)
         with open(o["--csv"], "w", newline="") as f:
