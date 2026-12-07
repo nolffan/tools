@@ -5373,6 +5373,17 @@ def main():
         for r in sorted(all_rows, key=lambda r: (r[0], r[1])):
             w.writerow(r)
 
+    # pairs.csv: the shipped address and our symbol of every placed function
+    # (identical: PLACED_SYMS; near: NEAR_PAIRS), for tools that compare a
+    # pair instruction by instruction (nearcheck.py)
+    with open(os.path.join(OUT, "pairs.csv"), "w", newline="") as f:
+        w = csv.writer(f, lineterminator="\n")
+        w.writerow(["target", "shipped", "status", "symbol"])
+        prs = [(l, a, "identical", n) for (l, a), n in PLACED_SYMS.items() if n]
+        prs += [(r[0], r[1], "near", r[3]) for r in NEAR_PAIRS]
+        for l, a, st, n in sorted(prs):
+            w.writerow([l, "0x%08x" % a, st, n])
+
     # aggregate: every target has an entry, rows or not (an empty resource
     # directory)
     def blank():
