@@ -383,8 +383,15 @@ def main():
         sh_o = [shape(m, p) for _, m, p in O]
         sm = difflib.SequenceMatcher(None, sh_s, sh_o, autojunk=False)
         found = []
+        # a run of one shape that is far from its place in the other
+        # function is another stretch of the same instructions (`push;
+        # call`, a field copy): its values are not evidence. The places may
+        # differ by the difference of the sizes and some drift.
+        slack = abs((oend - oa) - ssize[sa]) + max(0x40, ssize[sa] // 16)
         for blk in sm.get_matching_blocks():
             if blk.size < min_run:
+                continue
+            if abs((S[blk.a][0] - sa) - (O[blk.b][0] - oa)) > slack:
                 continue
             for k in range(blk.size):
                 (s_at, mn, sop), (o_at, _, oop) = S[blk.a + k], O[blk.b + k]
@@ -434,6 +441,8 @@ def main():
             prev_ok = k == 0 or (ops[k - 1][0] == "equal" and ops[k - 1][2] - ops[k - 1][1] >= min_run)
             next_ok = k == len(ops) - 1 or (ops[k + 1][0] == "equal" and ops[k + 1][2] - ops[k + 1][1] >= min_run)
             if not (prev_ok and next_ok):
+                continue
+            if abs((S[i1][0] - sa) - (O[j1][0] - oa)) > slack:
                 continue
             for x in range(i2 - i1):
                 (s_at, mn, sop), (o_at, _, oop) = S[i1 + x], O[j1 + x]
