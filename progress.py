@@ -1786,6 +1786,8 @@ def _verify_shape_hits(tgt, label, matched, placed, funcs, from_lib, rkinds,
         for nm in dup:
             out.pop(nm)
 
+    outside = _outside_test(mapfile)
+
     def mapping(proven):
         fwd, rev = {}, {}
         for n in proven:
@@ -1793,7 +1795,8 @@ def _verify_shape_hits(tgt, label, matched, placed, funcs, from_lib, rkinds,
             pairs = [(oa, sa)]
             for off, kind in relocs(n):
                 ov, sv = operand(ope, oa, off, kind), operand(pe, sa, off, kind)
-                if ov is not None and sv is not None:
+                if ov is not None and sv is not None and \
+                        not outside(n, off, ov):
                     pairs.append((ov, sv))
             for ov, sv in pairs:
                 fwd.setdefault(ov, set()).add(sv)
@@ -2057,6 +2060,33 @@ def _map_symbols(mapfile):
     return out
 
 
+def _outside_test(mapfile):
+    """outside(n, off, ov): ov, the operand of n's relocation at off, is
+    the end of the symbol that relocation names (`&t[n]`, the end of a
+    loop), which is where the next global of our link starts. That address
+    can be another global in one image and not in the other, so it is no
+    evidence for a mapping of our addresses to the shipped ones: the end
+    of cmap.cpp's g_VonLines is g_CmapBuildings in our link and 0x7d0a20
+    in the shipped image, and it refuted the stub that sets
+    g_CmapBuildings."""
+    syms = _map_symbols(mapfile) if mapfile else []
+    addr = [a for a, _s in syms]
+    at = {}
+    for a, sy in syms:
+        at.setdefault(sy, a)
+
+    def outside(n, off, ov):
+        # only the address just after the symbol, where the next global of
+        # our link starts: an offset further out names the same thing in
+        # both images often enough to be evidence (DrawViewLine's tables)
+        b = at.get(RELOC_TARGETS.get(n, {}).get(off, (None, 0))[0])
+        if b is None:
+            return False
+        j = bisect.bisect_right(addr, b)
+        return j < len(addr) and ov == addr[j]
+    return outside
+
+
 def _verify_long_hits(tgt, label, matched, placed, funcs, from_lib, rkinds,
                       all_hits, mapfile, pe, text, tva, start_set=()):
     """IDENTICAL BY SHAPE, CHOSEN BY WHAT ITS RELOCATIONS NAME. Some long
@@ -2108,6 +2138,7 @@ def _verify_long_hits(tgt, label, matched, placed, funcs, from_lib, rkinds,
     Returns (the functions identical nowhere, the hits no function took)."""
     LONG_MOVED[:] = [r for r in LONG_MOVED if r[0] != label]
     LONG_OK[label] = set()
+    outside = _outside_test(mapfile)
     our_img = built_image(tgt)
     layout = _our_layout(mapfile) if mapfile else None
     if not our_img or not layout:
@@ -2186,8 +2217,10 @@ def _verify_long_hits(tgt, label, matched, placed, funcs, from_lib, rkinds,
         for n in proven:
             oa, sa = ours_at[n], at[n]
             pairs = [] if oa in folded else [(oa, sa)]
-            for _kind, ov, sv in operands(n, sa):
-                if ov is not None and sv is not None:
+            for off, kind in relocs(n):
+                ov, sv = operand(ope, oa, off, kind), operand(pe, sa, off, kind)
+                if ov is not None and sv is not None and \
+                        not outside(n, off, ov):
                     pairs.append((ov, sv))
             for ov, sv in pairs:
                 fwd.setdefault(ov, set()).add(sv)
@@ -4186,6 +4219,7 @@ def _rows_for_image(tgt, objs, mapfile, linked_path):
                 _icf_seen[key] = None not in ks and len(ks) == 1
             return _icf_seen[key]
         verified = {}          # shipped address -> ours, verified here
+        outside_sym = _outside_test(mapfile)
         ident_n = {n: sa for n, sa in placed_at.items()
                    if sa in matched and n in ours_at}
 
@@ -4202,7 +4236,8 @@ def _rows_for_image(tgt, objs, mapfile, linked_path):
                 for off, kind in rkinds.get(n, {}).items():
                     ov = operand(ope, oa, off, kind)
                     sv = operand(pe, sa, off, kind)
-                    if ov is not None and sv is not None:
+                    if ov is not None and sv is not None and \
+                            not outside_sym(n, off, ov):
                         note(ov, sv)
             for nm, slot in o_imp.items():
                 if nm in s_imp:
