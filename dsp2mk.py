@@ -25,6 +25,9 @@ for them, through build.mk's `compile` and `tool` macros:
   every .rc       rc <ADD RSC> /fo"<intdir>\\<name>.res" <source>
   custom builds   a source's custom build step (flex, bison) as its
                   commands, run by cmd.exe in the project's directory;
+                  an .asm source's step (ml) makes an object of the
+                  project, with $(IntDir), $(InputPath) and $(InputName)
+                  expanded;
                   steps on the project's output (copies into a rez
                   directory) are left out
   a library       lib <ADD LIB32> <objects>
@@ -412,6 +415,28 @@ def main():
                 generated += outs_rel
                 # one cmd.exe line, each command in parentheses: `if exist X
                 # del X & ren ...` would make the ren part of the if
+                mk.append(f"$(eval $(call custom,{' '.join(outs_rel)},{winjoin(wdir, src)},{pdir},"
+                          f"{q(' & '.join('(' + c + ')' for c in cmds))}))")
+                continue
+            if sf.custom and ext == ".asm":
+                # an assembler source: its custom build step makes the object.
+                # Developer Studio's macros of the step are expanded here.
+                base = os.path.splitext(ntpath.basename(src))[0]
+                macros = {"IntDir": intdir, "OutDir": outdir, "InputPath": src,
+                          "InputName": base, "InputDir": ntpath.dirname(src) or "."}
+                def dsmac(s):
+                    return re.sub(r"\$\((\w+)\)", lambda m: macros.get(m.group(1), m.group(0)), s)
+                outs, cmds = [], []
+                for ln in sf.custom:
+                    if not ln.strip() or re.match(r"\s*\w+=", ln):
+                        continue
+                    m = re.match(r'"([^"]+)"\s*:', ln.strip())
+                    if m:
+                        outs.append(dsmac(m.group(1)))
+                    elif ln.startswith("\t"):
+                        cmds.append(dsmac(ln.strip()))
+                outs_rel = [winjoin(wdir, o, leaf=False) for o in outs]
+                objs += [o for o in outs_rel if o.lower().endswith(".obj")]
                 mk.append(f"$(eval $(call custom,{' '.join(outs_rel)},{winjoin(wdir, src)},{pdir},"
                           f"{q(' & '.join('(' + c + ')' for c in cmds))}))")
                 continue
