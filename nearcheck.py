@@ -56,7 +56,15 @@ Usage:
       --ours=<our link>.exe --map=<our link>.map \\
       [--pairs=out/progress/pairs.csv] [--functions=out/progress/functions.csv] \\
       [--datarefs=out/progress/datarefs.csv] [--csv=out/progress/nearcheck.csv] \\
-      [--min-run=2] [--only=0xADDR[,0xADDR]] [--verbose]
+      [--min-run=2] [--only=0xADDR[,0xADDR]] [--all] [--verbose]
+
+--all also checks the IDENTICAL functions. Their bytes agree but for the
+relocations, and a relocation can still name another element of a table
+or another field of a global (dfbhd: g_HitBox[1] for g_HitBox[2], in a
+function that scores as identical): DATA finds these. In an identical
+function the instructions are in the same order, so a DATA finding there
+is not an order of statements: it is not dropped when both sides name the
+two addresses elsewhere.
 
 Prints a summary and the functions with findings, most first. Exit status
 is 0: the findings are a worklist, not a gate.
@@ -205,15 +213,19 @@ def main():
     s_imp, o_imp = sp.imports(), op_.imports()
 
     # the pairs: shipped address <-> our symbol
-    ship2sym, sym2ship, near = {}, {}, []
+    ship2sym, sym2ship, near, ident, idall = {}, {}, [], set(), []
     for r in csv.DictReader(open(o["--pairs"])):
         if r["target"] != label:
             continue
         a = int(r["shipped"], 16)
         ship2sym[a] = r["symbol"]
         sym2ship.setdefault(r["symbol"], a)
-        if r["status"] == "near":
+        if r["status"] == "identical":
+            idall.append((a, r["symbol"]))
+        if r["status"] == "near" or ("--all" in o and r["status"] == "identical"):
             near.append((a, r["symbol"]))
+            if r["status"] == "identical":
+                ident.add(a)
     ssize = {}
     for r in csv.DictReader(open(o["--functions"])):
         if r["target"] == label and r["function"].startswith("sub_"):
@@ -363,6 +375,27 @@ def main():
                 return "CONST", "other bytes"
         return None
 
+    # more data votes: the identical functions themselves. Their
+    # instructions agree one to one, so each absolute operand pairs our
+    # address with the shipped one (datarefs.csv maps few of them).
+    for sa, sym in idall:
+        oa = sym2ours.get(sym)
+        if oa is None or sa not in ssize:
+            continue
+        S = body(sins, sia, sa, sa + ssize[sa])
+        O = body(oins, oia, oa, oa + ssize[sa])
+        if len(S) != len(O):
+            continue
+        for (_, mn, sop), (_, _, oop) in zip(S, O):
+            if mn.startswith(("j", "call", "loop")):
+                continue
+            for (kind, sv), (_, ov) in zip(numbers(sop), numbers(oop)):
+                if kind not in ("abs", "index", "imm", "disp") or not in_image(op_, ov) or not in_image(sp, sv):
+                    continue
+                i = bisect.bisect_right(da, ov) - 1
+                if i >= 0 and ov - datas[i][0] < 0x100000:
+                    dbase[datas[i][0]][sv - (ov - datas[i][0])] += 1
+
     rows = []
     for sa, sym in sorted(near):
         if only and sa not in only:
@@ -432,7 +465,8 @@ def main():
                     if r and r[0] in ("CALL", "STRING", "IMPORT", "DATA"):
                         sn_ = name_of("s", sv, sp)
                         on_ = name_of("o", ov, op_)
-                        if sn_ is not None and on_ is not None and sn_ in o_names and on_ in s_names:
+                        if (sa not in ident and sn_ is not None and on_ is not None
+                                and sn_ in o_names and on_ in s_names):
                             r = None                      # both named elsewhere: order
                     if r:
                         found.append([r[0], s_at, o_at, f"{mn} {sop}", f"{mn} {oop}", r[1],
