@@ -34,9 +34,15 @@ not change:
           datarefs.csv) with another shipped address.
   STRING  an address of a string literal: another text.
   CONST   a floating-point constant read from memory: another value.
+  SLOT    two %ebp slots that are crossed: in the aligned runs, retail
+          slot A pairs with our slot a and B with b, but at two nearby
+          instructions A pairs with b and B with a. The two values are
+          exchanged there (arguments in the wrong order: dfbhd
+          MatrixToPlace passed &sin, &cos for &cos, &sin), not only placed
+          in other slots, which renames every use.
 
-Stack slots (%ebp/%esp displacements) are not compared: their order is the
-register lottery of the frame. A loop whose pointer VC6 biases (the base of
+Stack slots (%ebp/%esp displacements) are not compared one by one: their
+order is the register lottery of the frame (but see SLOT). A loop whose pointer VC6 biases (the base of
 an induction pointer) shifts every field displacement of the loop by one
 constant: when three or more FIELD findings of a function share a delta,
 they are reported as BIAS, a weaker class.
@@ -383,6 +389,7 @@ def main():
         sh_o = [shape(m, p) for _, m, p in O]
         sm = difflib.SequenceMatcher(None, sh_s, sh_o, autojunk=False)
         found = []
+        slotpairs = []                            # (index in S, in O, retail slot, our slot)
         # a run of one shape that is far from its place in the other
         # function is another stretch of the same instructions (`push;
         # call`, a field copy): its values are not evidence. The places may
@@ -400,6 +407,8 @@ def main():
                     continue
                 is_branch = mn.startswith("j") or mn.startswith("call") or mn.startswith("loop")
                 for (kind, sv), (_, ov) in zip(sn, on):
+                    if kind == "stack" and "%ebp" in sop and "%ebp" in oop:
+                        slotpairs.append((blk.a + k, blk.b + k, sv, ov))
                     if kind == "stack" or (is_branch and kind == "index"):
                         continue                          # a slot; a jump table
                     if is_branch and kind == "abs" and "*" not in sop:
@@ -463,6 +472,24 @@ def main():
                     else:
                         found.append(["IMM", s_at, o_at, f"{mn} {sop}", f"{mn} {oop}",
                                       f"{ov32:#x} for {sv32:#x}", None])
+        # SLOT: the usual partner of each slot, then crossed pairs nearby
+        pc = collections.Counter((a, b) for _, _, a, b in slotpairs)
+        usual_s, usual_o = {}, {}
+        for (a, b), n in pc.most_common():
+            if n >= 2 and a not in usual_s and b not in usual_o:
+                usual_s[a], usual_o[b] = b, a
+        odd = [(i, oi, a, b) for i, oi, a, b in slotpairs
+               if a in usual_s and b in usual_o and usual_s[a] != b]
+        seen = set()
+        for i, oi, a, b in odd:
+            for j, _, a2, b2 in odd:
+                if (j > i and j - i <= 4 and a2 == usual_o[b] and b2 == usual_s[a]
+                        and (i, j) not in seen):
+                    seen.add((i, j))
+                    (s_at, mn, sop), (o_at, _, oop) = S[i], O[oi]
+                    found.append(["SLOT", s_at, o_at, f"{mn} {sop}", f"{mn} {oop}",
+                                  f"retail {a - (1 << 32) if a & 0x80000000 else a:#x} and "
+                                  f"{a2 - (1 << 32) if a2 & 0x80000000 else a2:#x} are crossed here", None])
         # a biased loop pointer: many FIELD findings with one delta
         deltas = collections.Counter(f[6] for f in found if f[0] == "FIELD")
         for f in found:
@@ -471,7 +498,7 @@ def main():
         for f in found:
             rows.append([label, f"0x{sa:08x}", sym] + f[:6])
 
-    order = ["CALL", "IMPORT", "STRING", "DATA", "CONST", "FIELD", "IMM", "BIAS", "TWIN"]
+    order = ["CALL", "IMPORT", "STRING", "DATA", "CONST", "SLOT", "FIELD", "IMM", "BIAS", "TWIN"]
     if o.get("--csv"):
         os.makedirs(os.path.dirname(o["--csv"]) or ".", exist_ok=True)
         with open(o["--csv"], "w", newline="") as f:
@@ -486,8 +513,8 @@ def main():
         fns[(r[1], r[2])][r[3]] += 1
     print(f"nearcheck {label}: {len(near)} near function(s), {len(fns)} with findings: "
           + ", ".join(f"{k} {kinds[k]}" for k in order if kinds[k]))
-    strong = [(k, c) for k, c in fns.items() if any(c[x] for x in order[:6])]
-    strong.sort(key=lambda kc: (-sum(kc[1][x] for x in order[:5]), -kc[1]["FIELD"], kc[0]))
+    strong = [(k, c) for k, c in fns.items() if any(c[x] for x in order[:7])]
+    strong.sort(key=lambda kc: (-sum(kc[1][x] for x in order[:6]), -kc[1]["FIELD"], kc[0]))
     for (sa, sym), c in strong if "--verbose" in o else strong[:40]:
         print(f"  {sa} {sym:<60} " + " ".join(f"{k}:{c[k]}" for k in order if c[k]))
     if "--verbose" in o:
