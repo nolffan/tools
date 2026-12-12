@@ -728,6 +728,49 @@ class Rows(unittest.TestCase):
         self.assertEqual(status.get(shipped.at["_f2"]), "todo")
         self.assertFalse([r for r in rows if r[3] == "unplaced"])
 
+    def folded(self, target):
+        """Our link's /OPT:ICF folds A and B (the same bytes, each calling
+        X): one address in our image. The shipped link keeps them apart,
+        at F1 and F2. S, a stub too short to anchor, calls B in our build
+        and `target` in the shipped one."""
+        x = body(5)
+        f = b"\xe8\0\0\0\0" + body(7, 48)
+        stub = b"\x6a\x00\xe8\0\0\0\0\x59\xc3"
+        root, calls = self.caller(["_f1", "_f2", "_s"])
+        shipped = Image([(0x000, "_x", x, []),
+                         (0x080, "_f1", f, [(1, "_x")]),
+                         (0x0c0, "_f2", f, [(1, "_x")]),
+                         (0x100, "_root", root, calls),
+                         (0x140, "_s", stub, [(3, target)])])
+        ours = Image([(0x000, "_x", x, []),
+                      (0x080, "_a", f, [(1, "_x")]),
+                      (0x080, "_b", f, [(1, "_x")]),
+                      (0x140, "_s", stub, [(3, "_b")])])
+        objs = {"x.obj": coff_funcs([("_x", x, []),
+                                     ("_a", f, [(1, "_x", REL32)]),
+                                     ("_b", f, [(1, "_x", REL32)]),
+                                     ("_s", stub, [(3, "_b", REL32)])])}
+        return shipped, self.score(shipped, ours, objs)
+
+    def test_a_stub_calling_a_folded_function_verifies(self):
+        # S calls our A/B address, which both F1 and F2 map from: no
+        # address evidence, and S was only small. Its relocation names B:
+        # where B is placed, the shipped S calls
+        shipped, (_s, _n, ident, _r) = self.folded("_f1")
+        where = {v: k for k, v in ident.items()}["_b"]
+        target = "_f1" if where == shipped.at["_f1"] else "_f2"
+        shipped, (status, _n, _i, _r) = self.folded(target)
+        self.assertEqual(status.get(shipped.at["_s"]), "identical")
+
+    def test_a_stub_calling_the_other_folded_copy_is_refuted(self):
+        # the same, but the shipped S calls where A is placed: B's place
+        # refutes it
+        shipped, (_s, _n, ident, _r) = self.folded("_f1")
+        where = {v: k for k, v in ident.items()}["_a"]
+        target = "_f1" if where == shipped.at["_f1"] else "_f2"
+        shipped, (status, _n, _i, _r) = self.folded(target)
+        self.assertNotEqual(status.get(shipped.at["_s"]), "identical")
+
     def test_chosen_hits_do_not_overlap(self):
         # A (0x50 bytes) ends with B's bytes. Shipped: A1 at 0x080 calls
         # X and Y, so B's shape is also at 0x0b0, an enumerated start

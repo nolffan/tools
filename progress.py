@@ -1386,6 +1386,45 @@ def _build_path(ours, theirs):
     return na.lower() == nb.lower() and bool(_SOURCE_FILE.fullmatch(na))
 
 
+class _Mapping(dict):
+    """An address mapping (ours -> shipped), with `names`: the bare symbol
+    -> the shipped address of each function the mapping was proven from,
+    where that name has one address (_name_map)."""
+    names = {}
+
+
+def _name_map(placements):
+    """{bare symbol: shipped address} of (module:symbol, address) pairs,
+    for the names placed at one address only. The copies of a COMDAT in
+    several objects are one name."""
+    out, bad = {}, set()
+    for n, sa in placements:
+        sym = n.split(":", 1)[-1]
+        if out.setdefault(sym, sa) != sa:
+            bad.add(sym)
+    for sym in bad:
+        del out[sym]
+    return out
+
+
+def _by_name(m, sym, names, sv):
+    """An operand of ours that our link's /OPT:ICF gave to several
+    functions (`names`, the symbols our map has at that address) maps
+    nothing as an address: it is seen with each of their placements. The
+    relocation still names one function, `sym`. 'ok' when the shipped
+    operand sv is where that function is proven (m.names), or where
+    another of `names` is (the shipped link folded them too); 'refuted'
+    when `sym` is proven at another address; else None. (Another of
+    `names` proven elsewhere is no proof: a link without /OPT:ICF keeps
+    them apart.)"""
+    want = m.names.get(sym)
+    if want is not None:
+        return "ok" if want == sv else "refuted"
+    if any(m.names.get(x) == sv for x in names):
+        return "ok"
+    return None
+
+
 def _cstring_at(p, va, limit=512):
     """The bytes of the C string at va in image p, to its terminator (at
     most `limit`), or None."""
@@ -4270,6 +4309,20 @@ def _rows_for_image(tgt, objs, mapfile, linked_path):
             return (bytes(code[:end]),
                     tuple(sorted(i for i in mask if i < end)), tuple(tgts))
         icf_fold = icf_fold_key
+        # Our address of each function, for the verification below, also
+        # of a copy the map lists under another object: a COMDAT another
+        # object's copy stands for, or a body /OPT:ICF folded into another
+        # object's identical one (_ours_at: where our image's bytes are
+        # this copy's). DEdit's PrePoly.obj GenRemoveAll<CPolyVert> is
+        # EditBrush.obj's GenRemoveAll<CEditVert> in our image, and has a
+        # shipped copy of its own.
+        ours_v = dict(_ours_at(funcs, from_lib, layout, ope))
+        ours_v.update(ours_at)
+        # (the addresses our map gives several names: /OPT:ICF)
+        _names_at = {}
+        for _a, _s in _map_symbols(mapfile) if mapfile else ():
+            _names_at.setdefault(_a, set()).add(_s)
+        map_folded = {a for a, ns in _names_at.items() if len(ns) > 1}
         _icf_seen = {}
 
         def icf_same(ovs):
@@ -4295,7 +4348,7 @@ def _rows_for_image(tgt, objs, mapfile, linked_path):
                 rev.setdefault(sv, set()).add(ov)
 
             for n, sa in ident_n.items():
-                oa = ours_at[n]
+                oa = ours_v[n]
                 note(oa, sa)
                 for off, kind in rkinds.get(n, {}).items():
                     ov = operand(ope, oa, off, kind)
@@ -4323,7 +4376,8 @@ def _rows_for_image(tgt, objs, mapfile, linked_path):
                             not (tva <= sv < tva + tvs):
                         break
                     note(ov, sv)
-            m = unique(fwd, rev)
+            m = _Mapping(unique(fwd, rev))
+            m.names = _name_map(ident_n.items())
             return m, set(m.values())
 
         def check(n, sa, m, seen_s):
@@ -4331,7 +4385,7 @@ def _rows_for_image(tgt, objs, mapfile, linked_path):
             if not fits_at(n, sa):
                 return "bytes", None
             end = blen(n)
-            oa, res = ours_at[n], ("ok", None)
+            oa, res = ours_v[n], ("ok", None)
             for off, kind in sorted(rkinds.get(n, {}).items()):
                 if off >= end:
                     continue
@@ -4339,6 +4393,17 @@ def _rows_for_image(tgt, objs, mapfile, linked_path):
                 sv = operand(pe, sa, off, kind)
                 if ov is None or sv is None:
                     res = ("unmapped", None)
+                    continue
+                if ov not in m and folded_o(ov):
+                    # (an address our /OPT:ICF gave to several functions:
+                    # the function the relocation names, where it is
+                    # placed identical)
+                    v = _by_name(m, RELOC_TARGETS.get(n, {}).get(
+                        off, (None,))[0], _names_at[ov], sv)
+                    if v is None:
+                        res = ("unmapped", None)
+                    elif v == "refuted":
+                        return "refuted", (off, ov, None, sv)
                     continue
                 if ov in m:
                     if m[ov] != sv:
@@ -4349,10 +4414,13 @@ def _rows_for_image(tgt, objs, mapfile, linked_path):
                     res = ("unmapped", None)
             return res
 
+        def folded_o(ov):
+            return ov in map_folded
+
         holder = {a: n for (lb, a), n in SMALL_SYMS.items()
                   if lb == label and a in small}
         small_at = {n: a for a, n in holder.items()}
-        tiny_ours = sorted(n for n in tiny if n in ours_at and n not in from_lib)
+        tiny_ours = sorted(n for n in tiny if n in ours_v and n not in from_lib)
         by_len = {}
         for a in starts:
             if in_app(tgt, a) and a not in matched and sizes.get(a, 0) > 0:
@@ -4394,15 +4462,17 @@ def _rows_for_image(tgt, objs, mapfile, linked_path):
             for n in tiny_ours:
                 if n in ident_n:
                     continue
-                oa = ours_at[n]
+                oa = ours_v[n]
                 cand = []
                 if oa in m:
                     cand.append(m[oa])
                 if n in small_at:
                     cand.append(small_at[n])
                 rel = rkinds.get(n, {})
-                if rel and all(operand(ope, oa, o, k) in m
-                               for o, k in rel.items()):
+                if rel and all(operand(ope, oa, o, k) in m or (
+                        folded_o(operand(ope, oa, o, k)) and
+                        _names_at[operand(ope, oa, o, k)] & set(m.names))
+                        for o, k in rel.items()):
                     cand += by_len.get(blen(n), [])
                 for sa in dict.fromkeys(cand):
                     if sa in matched or not in_app(tgt, sa):
@@ -4498,7 +4568,7 @@ def _rows_for_image(tgt, objs, mapfile, linked_path):
         for _round in range(4):
             again = 0
             for n, s0 in sorted(small_at.items(), key=lambda kv: kv[1]):
-                if small_at.get(n) != s0 or n not in ours_at or \
+                if small_at.get(n) != s0 or n not in ours_v or \
                         state(n, s0) != "refuted":
                     continue
                 for a in by_len.get(blen(n), ()):
@@ -4512,7 +4582,7 @@ def _rows_for_image(tgt, objs, mapfile, linked_path):
                         SMALL_SYMS.pop((label, s0), None)
                         put(n, a)
                         refill(s0)
-                    elif h in ours_at and state(h, a) == "refuted" and \
+                    elif h in ours_v and state(h, a) == "refuted" and \
                             fits_at(h, s0):
                         put(n, a)
                         put(h, s0)
@@ -4526,7 +4596,7 @@ def _rows_for_image(tgt, objs, mapfile, linked_path):
 
         refuted = 0
         for n, s0 in sorted(small_at.items(), key=lambda kv: kv[1]):
-            if n not in ours_at:
+            if n not in ours_v:
                 # (a copy our own link did not keep: nothing to read)
                 continue
             st, why = check(n, s0, m, seen_s)

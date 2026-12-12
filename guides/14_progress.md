@@ -390,6 +390,21 @@ function through that map.
   `FindObjectServer`, whose row counted as unwritten. Now such a stub
   takes a free hit where all its operands map, and it displaces nothing.
   nolf2src got 22 new identical functions.
+* **An operand that our `/OPT:ICF` folded is checked by its name.** Our
+  link can give one address to several functions with the same bytes (in
+  DEdit, `SetSize2<CEditVert>` and `SetSize2<LODInfo>`). The shipped link
+  can keep them apart, at two addresses. Then two shipped addresses map
+  from our address, and the map does not contain it. Before this rule, a
+  stub that calls such an address had no evidence, and it stayed small
+  (DEdit's 13-byte `GenRemoveAll` stubs 0x433f47, 0x440619, 0x4514b6 and
+  0x45177a). Now the scorer reads the relocation of the stub. The
+  relocation names one function. If the map places that function at one
+  shipped address, the shipped operand must be that address, or the
+  placement is refuted. If the map does not place it, but places a
+  different function of the same folded group at the shipped operand,
+  the operand agrees: the shipped link folded them too. Other operands of
+  a folded group are not evidence. A link without `/OPT:ICF` keeps them
+  apart.
 * **The scorer compares a string operand by its content** (180e91e). The
   same string counts as mapped. A different string refutes the placement.
 
