@@ -1360,6 +1360,42 @@ def _literal_size(sym):
     return None
 
 
+_SOURCE_FILE = re.compile(rb"[^\\/:]+\.(?:c|cc|cpp|cxx|h|hh|hpp|hxx|inl)",
+                          re.I)
+
+
+def _build_path(ours, theirs):
+    """True when two strings are the path of one source file in two build
+    trees: `__FILE__`, which an assert puts in the data. Each is a path (a
+    `\\` or `/` in it) and they end in the same file name, a C or C++
+    source or header (case is not significant: Windows). Our tree is not
+    Monolith's (s:\\lt2\\lithshared\\stdlith\\dynarray.h where NOLF's
+    LithExport.dll has d:\\proj\\nolf\\lt2\\lithshared\\stdlith\\dynarray.h),
+    so a function that asserts names a string of other content, though its
+    code is the same. Such a literal neither refutes nor proves a
+    placement. `ours`, `theirs`: bytes, with or without the terminator; the
+    shipped string must be whole (to its terminator), not cut to the
+    length of ours."""
+    if ours is None or theirs is None:
+        return False
+    a, b = bytes(ours).split(b"\0", 1)[0], bytes(theirs).split(b"\0", 1)[0]
+    if a == b or not all(re.search(rb"[\\/]", s) for s in (a, b)):
+        return False
+    na = re.split(rb"[\\/]", a)[-1]
+    nb = re.split(rb"[\\/]", b)[-1]
+    return na.lower() == nb.lower() and bool(_SOURCE_FILE.fullmatch(na))
+
+
+def _cstring_at(p, va, limit=512):
+    """The bytes of the C string at va in image p, to its terminator (at
+    most `limit`), or None."""
+    o = p.va2off(va)
+    if o is None:
+        return None
+    end = p.d.find(b"\0", o, o + limit)
+    return bytes(p.d[o:end]) if end >= 0 else None
+
+
 def _verify_literals(tgt, label, matched, placed, funcs, from_lib, rkinds,
                      all_hits, mapfile, pe, text, tva, start_set, unpadded,
                      anchors_of=lambda n: ()):
@@ -1479,6 +1515,8 @@ def _verify_literals(tgt, label, matched, placed, funcs, from_lib, rkinds,
             sv = operand(pe, sa, off)
             sb = data(pe, sv, len(b)) if sv is not None else None
             if sb is None:
+                continue
+            if sb != b and _build_path(b, _cstring_at(pe, sv)):
                 continue
             if sb != b:
                 return "refuted", (off, b, sb)
@@ -1634,6 +1672,7 @@ def _verify_literals(tgt, label, matched, placed, funcs, from_lib, rkinds,
             break
     LITERAL_OK[label] = {n: at[n] for n in our_lits if n in at and
                          verdict(n, at[n])[0] == "ok"}
+
     for n in sorted(set(first) | set(at)):
         if first.get(n) != at.get(n) and (n in our_lits or n in first):
             LITERAL_MOVED.append((label, n, first.get(n), at.get(n),
@@ -1841,8 +1880,11 @@ def _verify_shape_hits(tgt, label, matched, placed, funcs, from_lib, rkinds,
                 # the look-alike that passes another format, and is the
                 # one that passes the same (the linker pools them, so no
                 # function placed without ambiguity need name it too)
-                if cstring(ope, ov) != cstring(pe, sv):
+                if cstring(ope, ov) != cstring(pe, sv) and not _build_path(
+                        cstring(ope, ov), cstring(pe, sv)):
                     return "refuted"
+                if cstring(ope, ov) != cstring(pe, sv):
+                    res = "unmapped"
             else:
                 # (the shipped operand being some other function or table
                 # of ours is not proof here: one shipped class our source
@@ -1860,7 +1902,8 @@ def _verify_shape_hits(tgt, label, matched, placed, funcs, from_lib, rkinds,
             if ov is not None and sv is not None and ov not in m and \
                     kind == 0x06 and cstring(ope, ov) is not None and \
                     cstring(pe, sv) is not None and \
-                    cstring(ope, ov) != cstring(pe, sv):
+                    cstring(ope, ov) != cstring(pe, sv) and \
+                    not _build_path(cstring(ope, ov), cstring(pe, sv)):
                 return (hex(off), cstring(ope, ov), cstring(pe, sv))
 
     holder = {a: n for n, a in at.items()}
@@ -2309,7 +2352,9 @@ def _verify_long_hits(tgt, label, matched, placed, funcs, from_lib, rkinds,
         """True or False when both are strings, else None."""
         if (ov, sv) not in _cs:
             a, b = cstring(ope, ov), cstring(pe, sv)
-            _cs[(ov, sv)] = None if a is None or b is None else a == b
+            # (two build trees' paths of one source file say nothing)
+            _cs[(ov, sv)] = None if a is None or b is None or \
+                _build_path(a, b) else a == b
         return _cs[(ov, sv)]
 
     def operands(n, sa):
@@ -2360,7 +2405,9 @@ def _verify_long_hits(tgt, label, matched, placed, funcs, from_lib, rkinds,
                     vtable(ov, sv, m) == "refuted" or (
                         cstring(ope, ov) is not None and
                         cstring(pe, sv) is not None and
-                        cstring(ope, ov) != cstring(pe, sv)))):
+                        cstring(ope, ov) != cstring(pe, sv) and
+                        not _build_path(cstring(ope, ov),
+                                        cstring(pe, sv))))):
                 j = bisect.bisect_right(saddr, ov) - 1
                 return (hex(off), syms[j][1] if j >= 0 else "?",
                         hex(ov - syms[j][0]) if j >= 0 else "",
@@ -3029,6 +3076,12 @@ def _verify_datarefs(tgt, label, matched, paired, funcs, from_lib, rkinds,
                 a, b = raw(ope, ov, size), raw(pe, sv, size)
                 if a is None or b is None:
                     return "unproven", None, "literal unreadable"
+                if a != b and _build_path(a, _cstring_at(pe, sv)):
+                    # (the same source file's path in another build tree:
+                    # the code is the same, only the data differs, which
+                    # the project's data check reports)
+                    return "equivalent", None, "build path %r / %r" % (
+                        a[:24], _cstring_at(pe, sv)[:24])
                 return ("ok" if a == b else "contradiction"), None, \
                     "literal %r / %r" % (a[:24], b[:24])
             if sym.startswith("??_7") and kind == 6 and addend == 0:

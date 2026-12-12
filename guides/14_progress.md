@@ -460,6 +460,29 @@ placed nowhere, or placed where there was none. With
 `PROGRESS_SHAPE_LOG=1`, it also writes each move, with our literal and the
 shipped bytes.
 
+**The path of a source file in another build tree is not a difference.**
+An `assert` puts `__FILE__` in the data. Our build tree is not Monolith's
+build tree. For example, our `s:\lt2\lithshared\stdlith\dynarray.h` is
+`d:\proj\nolf\lt2\lithshared\stdlith\dynarray.h` in NOLF's
+LithExport.dll. Thus the literal of a function that asserts has different
+content, but the code of the function is the same. Before this rule, the
+literal refuted the only hit of such a function, and the scorer did not
+place the function. Its row was unwritten (talon: 22 rows of
+MaxModelExport30.dle, 25 of MaxModelExport40.dle, and 49 of LithExport.dll
+(NOLF)). Now two strings are the same file (`_build_path`) when these
+conditions are true:
+
+* Each string is a path: it contains `\` or `/`.
+* The two paths end in the same file name. Upper case and lower case are
+  equal.
+* The file name is a C or C++ source file or header (`.c`, `.cpp`, `.cxx`,
+  `.cc`, `.h`, `.hpp`, `.hxx`, `.hh`, `.inl`).
+
+Such a literal does not refute a placement, and it does not prove a
+placement. In the operand check (below), it is `equivalent`. The data
+check of the project (`datacheck.py`, `progress/data-known.txt`) still
+shows the different path.
+
 **A relocation-free function verifies only at its own address** (tools
 1b61dca). A function with no relocations gives the map nothing to check.
 Before this rule, a bare `ret` verified at the address that the shape
@@ -635,7 +658,8 @@ through the map that the evidence proves:
   the same. An import by ordinal gives no proof.
 * **A string literal or a floating-point constant** (`??_C@`, `__real@`).
   The bytes must be the same. Thus a literal that one link pools and the
-  other link does not pool agrees.
+  other link does not pool agrees. The path of one source file in two
+  build trees (`__FILE__`, see above) is `equivalent`.
 * **A vtable** (`??_7`). Each slot whose function the map proves must name
   the same function in the same slot of the shipped table.
 * **Any other address** (a global, a table). The other identical rows that

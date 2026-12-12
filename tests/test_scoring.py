@@ -929,6 +929,55 @@ class DataRefs(unittest.TestCase):
         self.assertEqual(ident.get(shipped.at["_f"]), "_f")
         self.assertNotEqual(status.get(shipped.at["_g"]), "identical")
 
+    def file_images(self, ship_strings):
+        """F and G each pass __FILE__, `.\\a\\x.cpp` in our build (one
+        pooled literal). The shipped image has a string for each."""
+        lit = "??_C@_09ABCD@?4?2a?2x?4cpp?$AA@"
+        fs = [("_f", 33), ("_g", 34)]
+        lay = [(0x40 * i, n, b"\x68\0\0\0\0" + body(s, 40), [])
+               for i, (n, s) in enumerate(fs)]
+        root, calls = self.caller([n for n, _s in fs])
+        shipped = Image(lay + [(0x100, "_root", root, calls)])
+        ours = Image(lay)
+        for img, addrs in ((shipped, (0x402000, 0x402010)),
+                           (ours, (0x402000, 0x402000))):
+            text = bytearray(img.text)
+            for i, a in enumerate(addrs):
+                struct.pack_into("<I", text, 0x40 * i + 1, a)
+            img.text = bytes(text)
+        shipped.rdata = ship_strings[0].ljust(16, b"\0") + \
+            ship_strings[1].ljust(16, b"\0")
+        ours.rdata = b".\\a\\x.cpp\0".ljust(32, b"\0")
+        ours.data_syms = {lit: 0x402000, "_after": 0x40200a}
+        objs = {"x.obj": coff_funcs(
+            [(n, b"\x68\0\0\0\0" + body(s, 40), [(1, lit, DIR32)])
+             for n, s in fs])}
+        status, _near, ident, _rows = self.score(shipped, ours, objs)
+        return shipped, status, ident
+
+    def test_a_source_path_of_another_build_tree_is_no_difference(self):
+        # __FILE__ of one source file in Monolith's tree and in ours (an
+        # assert): the code is the same. Before, the literal refuted the
+        # only hit, and the function was placed nowhere (todo)
+        shipped, status, ident = self.file_images(
+            (b"D:\\Proj\\x.cpp", b"d:\\proj\\a\\X.CPP"))
+        self.assertEqual(ident.get(shipped.at["_f"]), "_f")
+        self.assertEqual(ident.get(shipped.at["_g"]), "_g")
+
+    def test_a_path_of_another_source_file_is_a_difference(self):
+        shipped, status, ident = self.file_images(
+            (b"D:\\Proj\\x.cpp", b"D:\\Proj\\y.cpp"))
+        self.assertEqual(ident.get(shipped.at["_f"]), "_f")
+        self.assertNotEqual(status.get(shipped.at["_g"]), "identical")
+
+    def test_build_path(self):
+        bp = progress._build_path
+        self.assertTrue(bp(b"s:\\lt2\\model.cpp\0", b"d:\\proj\\LT2\\Model.cpp"))
+        self.assertTrue(bp(b".\\Exporter.cpp", b"C:\\Jupiter\\Exporter.cpp"))
+        self.assertFalse(bp(b"model.cpp", b"d:\\proj\\model.cpp"))
+        self.assertFalse(bp(b"s:\\a\\model.cpp", b"d:\\a\\model.h"))
+        self.assertFalse(bp(b"s:\\a\\readme.txt", b"d:\\b\\readme.txt"))
+
 
 class TailJumpStarts(unittest.TestCase):
     """enumfuncs rule 4h: a function after padding that only a `jmp
