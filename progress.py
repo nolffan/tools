@@ -2512,11 +2512,12 @@ def _verify_long_hits(tgt, label, matched, placed, funcs, from_lib, rkinds,
 
     pick = {}
     good, nowhere = set(), set()
+    good_at = {}       # proven: function -> (the copy, its hit)
     choice = {}
     banned = set()     # (function, hit): the hit overlaps a chosen one
     for _fix in range(8):
         for _round in range(16):
-            m = mapping(base + sorted(pick[(g, choice[g])] for g in good))
+            m = mapping(base + sorted(good_at[g][0] for g in good))
             # each function's hits where no operand refutes it, those whose
             # operands agree first, then the most operands that agree, then
             # an enumerated start, then the nearest to where it was
@@ -2560,13 +2561,21 @@ def _verify_long_hits(tgt, label, matched, placed, funcs, from_lib, rkinds,
             sys.setrecursionlimit(lim)
             choice = {n: h for h, n in owner.items()}
             owner_last = dict(owner)
+            # (a function proven before that the evidence since moves or
+            # leaves with no hit is proven no more: a proof can take an
+            # address of ours from the mapping, where two hits now map it)
+            dropped = [g for g in good if choice.get(g) != good_at[g][1]]
+            for g in dropped:
+                good.discard(g)
+                at.pop(good_at.pop(g)[0], None)
             # proven: the only address where nothing refutes it
             new = {n for n in reps if len(edges[n]) == 1 and
                    choice.get(n) == edges[n][0]} - good
-            if not new:
+            if not new and not dropped:
                 break
             good |= new
             for n in new:
+                good_at[n] = (pick[(n, choice[n])], choice[n])
                 at[pick[(n, choice[n])]] = choice[n]
         # Two chosen hits must not overlap (a hit inside another function,
         # or a function longer than its row): the longer one keeps its
@@ -2585,9 +2594,12 @@ def _verify_long_hits(tgt, label, matched, placed, funcs, from_lib, rkinds,
             break
         for g in [g for g in good if (g, choice.get(g)) in banned]:
             good.discard(g)
-            at.pop(pick[(g, choice[g])], None)
+            at.pop(good_at.pop(g)[0], None)
+    for g in [g for g in good if choice.get(g) != good_at[g][1]]:
+        good.discard(g)
+        at.pop(good_at.pop(g)[0], None)
     for n in good:
-        del at[pick[(n, choice[n])]]
+        del at[good_at[n][0]]
     # A function the shipped link's /OPT:ICF folds into another of ours
     # (the same bytes, each relocation naming the same thing in our image)
     # needs no hit of its own: NOLF2's CLTClient::GetOccluderID and
@@ -2645,7 +2657,7 @@ def _verify_long_hits(tgt, label, matched, placed, funcs, from_lib, rkinds,
     # PROGRESS_LONG_WHY=<hex address>: each function of ours whose bytes
     # match there, and what refutes it there
     if os.environ.get("PROGRESS_LONG_WHY"):
-        m = mapping(base + sorted(pick[(g, choice[g])] for g in good))
+        m = mapping(base + sorted(good_at[g][0] for g in good))
         for w in os.environ["PROGRESS_LONG_WHY"].split(","):
             wa = int(w, 16)
             for n in sorted(ambiguous):
@@ -2659,7 +2671,7 @@ def _verify_long_hits(tgt, label, matched, placed, funcs, from_lib, rkinds,
     LONG_OK[label] = {pick[(n, choice[n])] for n in good
                       if placed_copy.get(n) is not None}
     if os.environ.get("PROGRESS_SHAPE_LOG"):
-        m = mapping(base + sorted(pick[(g, choice[g])] for g in good))
+        m = mapping(base + sorted(good_at[g][0] for g in good))
         for n in sorted(nowhere):
             for h in all_hits.get(n, ())[:4]:
                 print("    identical nowhere", n, hex(h),

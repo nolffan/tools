@@ -802,6 +802,57 @@ class Rows(unittest.TestCase):
         self.assertEqual(ident.get(shipped.at["_a1"]), "_a")
         self.assertEqual(ident.get(shipped.at["_b2"]), "_b")
 
+    def test_a_proof_whose_choice_moved_proves_nothing(self):
+        # Four shapes, two shipped copies of each; the second copy of P,
+        # R and X calls Z, which we do not have. X calls W, and W is at
+        # one address: X is X1. P1 calls K and W, ours calls K and U: K
+        # proves P at P1, and its second operand then maps U to W's
+        # address, so nothing maps W, and X goes back to X2 (the
+        # nearest). R1 calls A and K, ours A and V: R's proof takes K
+        # from the mapping the same way, and P goes back to P2. S calls
+        # R (a proof in the round in which P and X move, so one more
+        # round runs). P is proven no more: its operands leave the
+        # mapping, W maps again, and X is proven at X1
+        k, w, a, z = body(1), body(2), body(3), body(4)
+        u, v = body(5), body(6)
+        one, two = b"\xe8\0\0\0\0", b"\xe8\0\0\0\0" * 2
+        p, r = two + body(7, 48), two + body(8, 48)
+        s, x = one + body(9, 48), one + body(10, 48)
+        root, calls = self.caller(["_p1", "_p2", "_r1", "_r2", "_s1",
+                                   "_s2", "_x1", "_x2"])
+        shipped = Image([
+            (0x000, "_k", k, []), (0x040, "_w", w, []),
+            (0x080, "_a", a, []), (0x0c0, "_z", z, []),
+            (0x100, "_p2", p, [(1, "_z"), (6, "_z")]),
+            (0x140, "_p1", p, [(1, "_k"), (6, "_w")]),
+            (0x180, "_r1", r, [(1, "_a"), (6, "_k")]),
+            (0x1c0, "_r2", r, [(1, "_z"), (6, "_z")]),
+            (0x200, "_s1", s, [(1, "_r1")]),
+            (0x240, "_s2", s, [(1, "_r2")]),
+            (0x280, "_x2", x, [(1, "_z")]),
+            (0x2c0, "_x1", x, [(1, "_w")]),
+            (0x300, "_root", root, calls)], size=0x400)
+        ours = Image([
+            (0x000, "_k", k, []), (0x040, "_w", w, []),
+            (0x080, "_a", a, []), (0x0c0, "_u", u, []),
+            (0x100, "_v", v, []),
+            (0x140, "_p", p, [(1, "_k"), (6, "_u")]),
+            (0x180, "_r", r, [(1, "_a"), (6, "_v")]),
+            (0x1c0, "_s", s, [(1, "_r")]),
+            (0x200, "_x", x, [(1, "_w")])])
+        objs = {"x.obj": coff_funcs([
+            ("_k", k, []), ("_w", w, []), ("_a", a, []), ("_u", u, []),
+            ("_v", v, []),
+            ("_p", p, [(1, "_k", REL32), (6, "_u", REL32)]),
+            ("_r", r, [(1, "_a", REL32), (6, "_v", REL32)]),
+            ("_s", s, [(1, "_r", REL32)]),
+            ("_x", x, [(1, "_w", REL32)])])}
+        status, _near, ident, _rows = self.score(shipped, ours, objs)
+        self.assertEqual(ident.get(shipped.at["_w"]), "_w")
+        self.assertEqual(ident.get(shipped.at["_x1"]), "_x")
+        self.assertNotEqual(status.get(shipped.at["_x2"]), "identical")
+        self.assertNotEqual(status.get(shipped.at["_p2"]), "identical")
+
     def test_look_alikes_that_name_other_things_are_identical_nowhere(self):
         # ours calls Z, which is placed (identical) at neither callee
         x, y, z = body(5), body(6), body(8)

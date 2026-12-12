@@ -621,7 +621,13 @@ the operand map does for the stubs (`_verify_long_hits`):
    apart, each one gets its own hit (each object's `_$E13` in Tron 2.0's
    SndDrv.dll).
 5. A function that has only one such hit is proven there. It joins the
-   map, and the pass repeats.
+   map, and the pass repeats. A new proof can remove an address from the
+   map (two hits now map it). Then a function proven before can get a
+   second hit, and the matching can move it. A proof whose function moved
+   is not a proof: it goes out of the map, and the pass repeats. (Before
+   this rule, the map kept the old hit while the row went to the new
+   one. LithExport.dll (NOLF): the `CMoArray` `Term`, `Init` and
+   `SetSize` copies of model.obj.)
 6. Two chosen hits must not overlap. A hit can be a byte run inside
    another function, or a function can be longer than its row. The
    longer function keeps its hit, the hit of the other is banned for it,
