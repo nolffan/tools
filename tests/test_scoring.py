@@ -893,14 +893,17 @@ class DataRefs(unittest.TestCase):
         for n, _s in cs:
             self.assertEqual(ident.get(shipped.at[n]), n)
 
-    def literal_images(self, ship_strings):
+    def literal_images(self, ship_strings, fence=False):
         """F and G each pass a string; ours pools one literal. The shipped
-        image has a copy for each (ship_strings)."""
+        image has a copy for each (ship_strings). `fence`: H after G (its
+        row then ends where H starts)."""
         lit = "??_C@_05ABCD@hello?$AA@"
         fs = [("_f", 31), ("_g", 32)]
         lay = [(0x40 * i, n, b"\x68\0\0\0\0" + body(s, 40), [])
                for i, (n, s) in enumerate(fs)]
-        root, calls = self.caller([n for n, _s in fs])
+        if fence:
+            lay.append((0x80, "_h", body(35), []))
+        root, calls = self.caller([n for _o, n, _c, _r in lay])
         shipped = Image(lay + [(0x100, "_root", root, calls)])
         ours = Image(lay)
         for img, addrs in ((shipped, (0x402000, 0x402010)),
@@ -915,7 +918,7 @@ class DataRefs(unittest.TestCase):
         ours.data_syms = {lit: 0x402000, "_after": 0x402006}
         objs = {"x.obj": coff_funcs(
             [(n, b"\x68\0\0\0\0" + body(s, 40), [(1, lit, DIR32)])
-             for n, s in fs])}
+             for n, s in fs] + ([("_h", body(35), [])] if fence else []))}
         status, _near, ident, _rows = self.score(shipped, ours, objs)
         return shipped, status, ident
 
@@ -928,6 +931,14 @@ class DataRefs(unittest.TestCase):
         shipped, status, ident = self.literal_images((b"hello", b"world"))
         self.assertEqual(ident.get(shipped.at["_f"]), "_f")
         self.assertNotEqual(status.get(shipped.at["_g"]), "identical")
+
+    def test_a_function_a_literal_refutes_everywhere_is_near(self):
+        # G's only hit passes "world": not identical, but G is written and
+        # that is its place (before, it was placed nowhere: todo)
+        shipped, status, ident = self.literal_images((b"hello", b"world"),
+                                                     fence=True)
+        self.assertEqual(status.get(shipped.at["_h"]), "identical")
+        self.assertEqual(status.get(shipped.at["_g"]), "near")
 
     def file_images(self, ship_strings):
         """F and G each pass __FILE__, `.\\a\\x.cpp` in our build (one

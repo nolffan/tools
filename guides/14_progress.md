@@ -445,7 +445,12 @@ scorer checks these literals (`_verify_literals`):
    same offset points to, in the initialized data of the shipped image.
 
 Different content refutes the placement. The function then goes to a hit
-where all its literals agree, or it is not placed. If two unplaced
+where all its literals agree, or it is not placed. A function that is not placed
+because a literal refutes each of its hits is near, at one of its own hits
+first, as a long look-alike that is identical nowhere is near (below).
+Before, the near pairing did not see it, because its bytes occur in the
+image. Thus the function was not placed, and its shipped row was
+unwritten. If two unplaced
 functions both agree at one hit, neither one takes it in this pass. Other
 operands (a global, a function) give no evidence here. This rule makes
 nothing identical that the masked bytes do not match. It only chooses

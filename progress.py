@@ -1444,7 +1444,7 @@ def _verify_literals(tgt, label, matched, placed, funcs, from_lib, rkinds,
     our_img = built_image(tgt)
     layout = _our_layout(mapfile) if mapfile else None
     if not our_img or not layout:
-        return
+        return set()
     ope = Pe(os.path.join(REPO, our_img))
     ours_at = _ours_at(funcs, from_lib, layout, ope)
     s_lo, s_hi = tva, tva + len(text)
@@ -1524,7 +1524,7 @@ def _verify_literals(tgt, label, matched, placed, funcs, from_lib, rkinds,
         return res
 
     if not our_lits:
-        return
+        return set()
 
     def size_at(n, h):
         code, mask = funcs[n]
@@ -1672,7 +1672,9 @@ def _verify_literals(tgt, label, matched, placed, funcs, from_lib, rkinds,
             break
     LITERAL_OK[label] = {n: at[n] for n in our_lits if n in at and
                          verdict(n, at[n])[0] == "ok"}
-
+    # (what a literal refuted and no hit takes: identical nowhere, for the
+    # near pairing)
+    nowhere = {n for n in evidence if n not in at}
     for n in sorted(set(first) | set(at)):
         if first.get(n) != at.get(n) and (n in our_lits or n in first):
             LITERAL_MOVED.append((label, n, first.get(n), at.get(n),
@@ -1690,6 +1692,7 @@ def _verify_literals(tgt, label, matched, placed, funcs, from_lib, rkinds,
                       f"{'-' if r[3] is None else hex(r[3])}"
                       + (f" ({r[4][1]!r} where {r[4][2]!r})" if r[4] else ""),
                       file=sys.stderr)
+    return nowhere
 
 
 def _ours_at(funcs, from_lib, layout, ope):
@@ -3556,15 +3559,23 @@ def _rows_for_image(tgt, objs, mapfile, linked_path):
             lib_block[mod] = (max(below) if below else tva,
                               min(above) if above else tva + len(text))
 
-    _verify_literals(tgt, label, matched, placed, funcs, from_lib, rkinds,
-                     all_hits, mapfile, pe, text, tva, start_set, unpadded,
-                     lambda n: obj_anchors.get(_lib_of(n), ())
-                     if _obj_local(n) else ())
+    lit_nowhere = _verify_literals(
+        tgt, label, matched, placed, funcs, from_lib, rkinds, all_hits,
+        mapfile, pe, text, tva, start_set, unpadded,
+        lambda n: obj_anchors.get(_lib_of(n), ()) if _obj_local(n) else ())
     _verify_shape_hits(tgt, label, matched, placed, funcs, from_lib, rkinds,
                        all_hits, mapfile, pe, text, tva, start_set)
     long_nowhere, long_left = _verify_long_hits(tgt, label, matched, placed, funcs,
                                      from_lib, rkinds, all_hits, mapfile, pe,
                                      text, tva, start_set)
+    # A function every hit of which a literal refutes, and that no later
+    # pass placed, is identical nowhere too: its bytes occur, but what it
+    # names is not there. Before, it was neither paired nor unplaced, and
+    # the shipped function it is stayed unwritten. It pairs as near, at
+    # one of its own hits first, as the long look-alikes do.
+    now_placed = {n for (lb, _a), n in PLACED_SYMS.items() if lb == label}
+    long_nowhere = set(long_nowhere) | {
+        n for n in lit_nowhere if n not in now_placed}
 
     # A function of ours matched where the enumeration has no start is a
     # start it missed (a function reached only through a thunk or a table
