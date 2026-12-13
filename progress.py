@@ -3501,6 +3501,17 @@ def _rows_for_image(tgt, objs, mapfile, linked_path):
     for n, hits in all_hits.items():
         if n not in from_lib and len(hits) == 1 and _obj_local(n):
             obj_anchors.setdefault(_lib_of(n), []).append(hits[0])
+    # The functions our link keeps: those our .map names (all of them when
+    # there is no map). A COMDAT copy of another object, or a body /OPT:ICF
+    # folded into another object's identical one, is not in our image.
+    _lay = {(m.lower(), s) for (m, s) in (_our_layout(mapfile) or {})}
+
+    def _linked(n):
+        if not _lay or ":" not in n:
+            return True
+        mod, sym = n.split(":", 1)
+        return (mod.lower(), sym) in _lay
+
     displaced = []
     for n, (code, mask) in sorted(funcs.items()):
         if n in placed:
@@ -3539,9 +3550,24 @@ def _rows_for_image(tgt, objs, mapfile, linked_path):
     # <string>` beside GetPing's `mov eax, 9999`, the rest the same) took
     # the one only its sibling fits, and lost it. The displaced function
     # takes its next free hit, chosen as above.
+    #
+    # A displaced function that our link keeps, with no free hit, takes a
+    # hit that a copy our link does not keep holds (that copy is then
+    # given the next free hit of its own, if it has one): three
+    # functions of one shape (dfbhd.exe: the vbase
+    # destructors ??_D of basic_ifstream in particle.obj and of strstream
+    # in particle.obj and tiles.obj) at two shipped addresses, where the
+    # name order put the unlinked copy of particle.obj at the address of
+    # basic_ifstream, and dropped basic_ifstream. Placed, a wrong one of
+    # these is then moved by what it calls (_verify_shape_hits); an
+    # unlinked copy is never checked so.
     for n in displaced:
         code, mask = funcs[n]
         fresh = [h for h in all_hits.get(n, []) if h not in matched]
+        if not fresh and _linked(n):
+            fresh = [h for h in all_hits.get(n, [])
+                     if PLACED_SYMS.get((label, h)) not in (None, n) and
+                     not _linked(PLACED_SYMS[(label, h)])]
         if len(fresh) > 1:
             at_start = [h for h in fresh if h in start_set]
             if at_start:
@@ -3555,6 +3581,9 @@ def _rows_for_image(tgt, objs, mapfile, linked_path):
         if fresh:
             if n in unpadded and not list(find(text, tva, code, mask)):
                 code, mask = unpadded[n]
+            prev = PLACED_SYMS.get((label, fresh[0]))
+            if prev is not None and prev != n:
+                displaced.append(prev)  # (an unlinked copy, above)
             matched[fresh[0]] = len(code)
             PLACED_SYMS[(label, fresh[0])] = n
 
@@ -3730,17 +3759,9 @@ def _rows_for_image(tgt, objs, mapfile, linked_path):
     # A copy our link did not keep (a COMDAT duplicate, or one /OPT:ICF
     # folded into another object's identical function) is not in our image:
     # the copies the map names are tried first, so that what is placed
-    # where can be verified through our image. Which object's copy the
-    # linker keeps for a folded group changes with any function added to
-    # or removed from the link.
-    _lay = {(m.lower(), s) for (m, s) in (_our_layout(mapfile) or {})}
-
-    def _linked(n):
-        if not _lay or ":" not in n:
-            return True
-        mod, sym = n.split(":", 1)
-        return (mod.lower(), sym) in _lay
-
+    # where can be verified through our image (_linked, above). Which
+    # object's copy the linker keeps for a folded group changes with any
+    # function added to or removed from the link.
     for n, (code, mask) in sorted(tiny.items(),
                                   key=lambda kv: (len(kv[1][1]) > 0,
                                                   not _linked(kv[0]), kv[0])):
