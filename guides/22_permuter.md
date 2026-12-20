@@ -151,7 +151,7 @@ time before you start.
 ### Tron 2.0: the release tree
 
 Tron 2.0 compiles `out/release-tree/`, a copy of `src/` without the
-`TRON20_MODERN` blocks. The `.cmd` file names this tree (its
+`TRON20SRC_MODERN` blocks. The `.cmd` file names this tree (its
 `WINEPREFIX`), so the permuter changes the copy in the release tree. The
 paths in `best.diff` are relative to that tree, and are the same as the
 paths in `src/`. If the function has a variant block, apply the diff by

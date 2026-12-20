@@ -51,10 +51,10 @@ from layout import PROJECT as REPO  # noqa: E402
 
 FILE = "identical.tsv"
 HEADER = """\
-## The rows that tools/progress.py scores identical, as hashes, for the check
-## that runs without the retail binaries (tools/hashcheck.py; written by
-## `tools/progress.py --hashes`). No retail bytes: addresses, lengths,
-## offsets, our symbols and SHA-256 hashes.
+## The rows that ext/tools/progress.py scores identical, as hashes, for
+## the check that runs without the retail binaries (ext/tools/hashcheck.py;
+## written by `ext/tools/progress.py --hashes`). No retail bytes:
+## addresses, lengths, offsets, our symbols and SHA-256 hashes.
 ## C <target> <shipped address> <length> <locator> <mask> <SHA-256>
 ## R <target> <resource> <length> <SHA-256>
 ## L <target> <symbol> <length> <SHA-256>

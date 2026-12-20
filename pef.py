@@ -19,7 +19,7 @@ engine where the PC has d3d.ren. This reads all of that:
   tools/pef.py imports <pef> [regex]       imported symbols and their library
 
 <pef> is the Mac engine when given as "-": NOLF/LithTech in the directory
-that $NOLF_MAC_DIR names (the Mac release, installed from your own disc;
+that $NOLFSRC_MAC_DIR names (the Mac release, installed from your own disc;
 nolfsrc's src/modern/render/README.md). A name argument matches
 a function whose mangled name starts with it (r_Start3D matches
 r_Start3D__Fv). Addresses are offsets into the code section.
@@ -52,10 +52,10 @@ import sys
 
 
 def mac_engine():
-    """The Mac engine, for a <pef> of "-": NOLF/LithTech in $NOLF_MAC_DIR."""
-    d = os.environ.get("NOLF_MAC_DIR")
+    """The Mac engine, for a <pef> of "-": NOLF/LithTech in $NOLFSRC_MAC_DIR."""
+    d = os.environ.get("NOLFSRC_MAC_DIR")
     if not d:
-        sys.exit("pef.py: \"-\" needs $NOLF_MAC_DIR, the directory of the installed "
+        sys.exit("pef.py: \"-\" needs $NOLFSRC_MAC_DIR, the directory of the installed "
                  "Mac release (it holds NOLF/LithTech)")
     return os.path.join(d, "NOLF", "LithTech")
 

@@ -435,7 +435,7 @@ def main():
         p = os.path.join(REPO, KNOWN)
         head = "" if os.path.exists(p) else (
             "## The text differences from the retail images that are known: "
-            "tools/datacheck.py.\n"
+            "ext/tools/datacheck.py.\n"
             "## <image><TAB><retail|ours><TAB><string>; `# ...` is the reason "
             "for the entries after it.\n")
         with open(p, "a", encoding="ascii") as f:

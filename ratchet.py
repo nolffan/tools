@@ -295,8 +295,8 @@ def cmd_update(accept_losses):
     with open(os.path.join(BASE, "identical.txt"), "w") as f:
         f.write("# Every function the scoreboard has verified byte-identical to "
                 "the retail binaries\n# (target<TAB>function). Written by "
-                "tools/ratchet.py update; `make progress`\n# fails if one of "
-                "them stops matching.\n")
+                "ext/tools/ratchet.py update; `make progress`\n# fails if one "
+                "of them stops matching.\n")
         for t, fn in ident:
             f.write(f"{t}\t{fn}\n")
     with open(os.path.join(BASE, "summary.json"), "w") as f:
