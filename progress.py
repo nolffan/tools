@@ -283,12 +283,24 @@ def built_image(tgt):
     return os.path.relpath(hits[0], REPO)
 
 
+def link_drives():
+    """{letter: tree directory} of the drives the build's tools see, from
+    the target file's DRIVES ({"s": "src"}) or else $MKDEPS_DRIVES
+    ("s=src t=ext/toolchains", as mkdeps.py reads it)."""
+    d = getattr(cfg, "DRIVES", None)
+    if d is None:
+        d = dict(kv.split("=", 1) for kv in os.environ.get("MKDEPS_DRIVES", "").split()
+                 if "=" in kv)
+    return {k.lower(): v for k, v in d.items()}
+
+
 def link_inputs(image):
     """The objects and libraries of ours the link of `image` read, from its
     response file (<image>.rsp, one argument a line) and the directory the
     link ran in (`cd <dir> &&` in <image>.cmd): every .obj and .lib that
     resolves to a file in the repository, in command-line order. A bare
     library name is looked for in the link's directory and its /libpath:s;
+    one on a drive the build maps (link_drives) in that drive's directory;
     the toolchain's own libraries (kernel32.lib, msvcrt.lib, ...) resolve
     to nothing here and are left out. None if there is no response file."""
     rsp = image + ".rsp"
@@ -306,11 +318,16 @@ def link_inputs(image):
     libpaths = [cwd] + [os.path.join(cwd, a.split(":", 1)[1]) for a in args
                         if a.lower().startswith("/libpath:")]
     out = []
+    drives = link_drives()
     for a in args:
         if a.startswith("/") or not a.lower().endswith((".obj", ".lib")):
             continue
-        cands = [os.path.join(cwd, a)] if re.search(r"[\\/]", a) else \
-            [os.path.join(d, a) for d in libpaths]
+        if len(a) > 2 and a[1] == ":" and a[0].lower() in drives:
+            # an input named on a drive the build maps (s:\Blood2\Misc\x.lib)
+            cands = [os.path.join(drives[a[0].lower()], a[2:].lstrip("\\/"))]
+        else:
+            cands = [os.path.join(cwd, a)] if re.search(r"[\\/]", a) else \
+                [os.path.join(d, a) for d in libpaths]
         for c in cands:
             p = ci_path(c.replace("\\", "/"))
             if p and p not in out:
