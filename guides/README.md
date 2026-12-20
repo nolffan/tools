@@ -137,6 +137,10 @@ which compiler revision built which binary.
 22. **[22-permuter](22_permuter.md)** -- `permuter.py`: a machine search
     for the source form of a near in register allocation, instruction
     order or stack layout. Only an identical result is a proof.
+23. **[23-declaration-count](23_declaration_count.md)** -- VC5: the count
+    of declarations in a translation unit selects the order of equal
+    operands and stack slots. The symptom, the test with unused `extern`
+    declarations, and what does not change it.
 
 ## Picking a target
 
