@@ -274,10 +274,10 @@ def differences(only=None):
 
 HASH_FILE = "data.tsv"
 HASH_HEADER = """\
-## The text in the retail images' data, as hashes, for tools/datacheck.py's
-## check without them (`datacheck.py ci`; written by `datacheck.py update
-## --hashes`). No retail text: the SHA-256 of each string (Latin-1), and how
-## many times the image holds it.
+## The text in the retail images' data, as hashes, for
+## ext/tools/datacheck.py's check without them (`datacheck.py ci`; written
+## by `datacheck.py update --hashes`). No retail text: the SHA-256 of each
+## string (Latin-1), and how many times the image holds it.
 ## <image> <SHA-256> <count>
 """
 

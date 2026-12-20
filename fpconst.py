@@ -245,8 +245,8 @@ def target_objs(tgt_mod, t):
 HASH_FILE = "fpconst.tsv"
 ANON = re.compile(r"\?%[^@]*@|\?A0x[0-9a-f]+@")
 HASH_HEADER = """\
-## The floating-point constants tools/fpconst.py last checked against the
-## retail images, for the check without them (`fpconst.py --targets --ci`;
+## The floating-point constants ext/tools/fpconst.py last checked against
+## the retail images, for the check without them (`fpconst.py --targets --ci`;
 ## written by `--targets --hashes`). No retail bytes: SHA-256 hashes.
 ## <target> <module> <function> <offset> <width> <SHA-256 of the shipped constant>
 """

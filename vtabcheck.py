@@ -1181,8 +1181,8 @@ def load_known(path, label):
 KNOWN_FILE = "progress/vtab-known.txt"
 HASH_FILE = "vtab.tsv"
 HASH_HEADER = """\
-## Our vtables and wiring as tools/vtabcheck.py last verified them against the
-## retail images, for the check without them (`vtabcheck.py --targets --ci`;
+## Our vtables and wiring as ext/tools/vtabcheck.py last verified them
+## against the retail images, for the check without them (`vtabcheck.py --targets --ci`;
 ## written by `--targets --hashes`). Only symbols of ours and lengths.
 ## T <target> <table> <shipped slots> <SHA-256 of our symbols in the slots>
 ## W <target> <function> <offsets> <SHA-256 of what they reach>
@@ -1461,7 +1461,7 @@ def check_targets(opts):
         p = os.path.join(REPO, KNOWN_FILE)
         with open(p, "a", encoding="ascii") as f:
             if os.path.getsize(p) == 0 if os.path.exists(p) else True:
-                f.write("## Known vtable and wiring problems: tools/vtabcheck.py "
+                f.write("## Known vtable and wiring problems: ext/tools/vtabcheck.py "
                         "--targets.\n## <target><TAB><table, calling function, "
                         "or callee:<symbol>><TAB><reason>\n")
             f.write("\n# %s\n" % base)
