@@ -2171,6 +2171,8 @@ def _verify_shape_hits(tgt, label, matched, placed, funcs, from_lib, rkinds,
 
 LONG_MOVED = []        # (label, symbol, from, to or None), for the report
 LONG_OK = {}           # label -> the functions their relocations chose
+CROWDED = {}           # label -> {function: its first hit}, the functions
+                       # the exact placement left with no hit
 
 
 def _map_symbols(mapfile):
@@ -2323,6 +2325,21 @@ def _verify_long_hits(tgt, label, matched, placed, funcs, from_lib, rkinds,
     ambiguous = {n for n in at if n in ours_at and n not in placed and
                  n not in from_lib and relocs(n) and long_(n) and
                  len(all_hits.get(n, ())) > 1}
+    # A look-alike that the exact placement crowded out (each hit taken
+    # first, in name order) is one of the shapes too, and is in the
+    # matching: where a placement that took its address is refuted, it can
+    # be the one that fits. Without it, the address of a COMDAT copy that
+    # our link does not keep, given to a displaced function of our link
+    # that is then refuted there, stayed empty: Tron 2.0's CShell.dll
+    # 0x1009c7a0, the ??_G whose ??1 is at 0x1009c890. And the ??_G of
+    # CDisc, which calls the ??1 at Object.lto 0x100373d0, was never
+    # placed at 0x100373b0.
+    held = {n for (lb, _a), n in PLACED_SYMS.items() if lb == label}
+    crowded = {n: h for n, h in CROWDED.get(label, {}).items()
+               if n not in held and n in ours_at and n not in placed and
+               n not in from_lib and relocs(n) and long_(n) and
+               len(all_hits.get(n, ())) > 1}
+    ambiguous |= set(crowded)
     if not ambiguous:
         return set(), set()
     # the functions that prove the mapping: placed without a choice
@@ -2508,7 +2525,7 @@ def _verify_long_hits(tgt, label, matched, placed, funcs, from_lib, rkinds,
                         hex(m.get(ov, 0)), hex(sv))
         return None
 
-    first = {n: at[n] for n in ambiguous}
+    first = {n: at[n] if n in at else crowded[n] for n in ambiguous}
 
     # A COMDAT that several objects carry is one function: one copy (the
     # one our link keeps) stands for the others. (Not the names that the
@@ -2524,6 +2541,8 @@ def _verify_long_hits(tgt, label, matched, placed, funcs, from_lib, rkinds,
         groups.setdefault(key(n), []).append(n)
     reps = sorted(ns[0] for ns in groups.values())
     for n in ambiguous:
+        if n in crowded:
+            continue
         sa = at.pop(n)
         del matched[sa]
         PLACED_SYMS.pop((label, sa), None)
@@ -2680,6 +2699,10 @@ def _verify_long_hits(tgt, label, matched, placed, funcs, from_lib, rkinds,
                 print("    folds", n, "onto", hex(chosen_icf[icf(n)]),
                       file=sys.stderr)
             continue
+        if h is None and edges.get(n):
+            # (hits where nothing refutes it, each taken by another: crowded
+            # out, not identical nowhere; the join can still place it)
+            continue
         if h is None or not usable(pick[(n, h)], h):
             nowhere.add(n)
             continue
@@ -2730,6 +2753,8 @@ def _verify_long_hits(tgt, label, matched, placed, funcs, from_lib, rkinds,
                       why(n, h, m), file=sys.stderr)
     for n in reps:
         c = placed_copy.get(n)
+        if c is None and n in crowded:
+            continue
         if c is None or at.get(c) != first[n]:
             LONG_MOVED.append((label, n, first[n],
                                None if c is None else at[c]))
@@ -3565,6 +3590,7 @@ def _rows_for_image(tgt, objs, mapfile, linked_path):
         return (mod.lower(), sym) in _lay
 
     displaced = []
+    CROWDED[label] = {}
     for n, (code, mask) in sorted(funcs.items()):
         if n in placed:
             continue
@@ -3638,6 +3664,10 @@ def _rows_for_image(tgt, objs, mapfile, linked_path):
                 displaced.append(prev)  # (an unlinked copy, above)
             matched[fresh[0]] = len(code)
             PLACED_SYMS[(label, fresh[0])] = n
+            CROWDED[label].pop(n, None)
+        elif all_hits.get(n):
+            # (no hit: the long look-alike pass can still give it one)
+            CROWDED[label][n] = all_hits[n][0]
 
     # Matches may not overlap. find() admits a hit at any offset, so a short
     # body's masked shape can recur inside a longer function another of ours
