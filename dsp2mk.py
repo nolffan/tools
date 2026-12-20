@@ -34,7 +34,9 @@ for them, through build.mk's `compile` and `tool` macros:
   a DLL or exe    link <ADD LINK32> /def:<the .def file the project lists
                   as a source, if any> <objects> <resources> <the .lib files
                   the project lists as sources> <the outputs of the library
-                  projects it depends on, not already named>
+                  projects it depends on, not already named> <the libraries
+                  in the make variable XLIBS_<project>, where build.mk sets
+                  it (tree paths; build.mk's `ws` gives their Windows path)>
 
 Files excluded from the configuration (`# PROP Exclude_From_Build 1`) are
 neither compiled nor linked. Projects named by --have (build.mk's PROJECTS:
@@ -546,8 +548,15 @@ def main():
             # if something else needs it (LNK1211): build.mk links those of
             # the libraries explicitly then.
             pchs = [pch_makers[d.lower()] for d in deps if d.lower() in pch_makers]
+            # XLIBS_<project> (build.mk's, tree paths): libraries to name on
+            # the link line after the project's own inputs -- a library the
+            # sources pull in only through #pragma comment(lib), which the
+            # scoreboard must see in the response file to score (Blood II's
+            # LTGUIMgr.lib). Named by the Windows path build.mk's `ws` gives.
+            xl = f"$(XLIBS_{var})"
+            xw = f"$(foreach l,$(XLIBS_{var}),$(call ws,$(ROOT)/$(l)))"
             mk.append(f"$(eval $(call binary,{out},{pdir},{q(' '.join(flags))},"
-                      f"{' '.join(prereqs)},{' '.join(rel(o) for o in ins)},{' '.join(rel(o) for o in pchs)},"
+                      f"{' '.join(prereqs)} {xl},{' '.join(rel(o) for o in ins)} {xw},{' '.join(rel(o) for o in pchs)},"
                       f"$(or $(ENV_{var}),$(ENV_GAME)),$(or $(LINK_{var}),$(LINK))))")
         mk.append(f".PHONY: {var}")
         mk.append(f"{var}: {out}")
