@@ -3939,6 +3939,15 @@ def _rows_for_image(tgt, objs, mapfile, linked_path):
         at_ours = {}
         for n, a in ours_at.items():
             at_ours.setdefault(a, []).append(n)
+        # ... and with the bodies /OPT:ICF folded into another object's
+        # identical one (_ours_at): the map lists those under the object
+        # whose copy the linker kept, which follows its sort of the folded
+        # COMDATs, not the source. A vtable slot that holds such a body
+        # holds the function placed identical under its own object's name.
+        ours_icf = _ours_at(funcs, from_lib, layout, ope) if layout else {}
+        at_icf = {}
+        for n, a in ours_icf.items():
+            at_icf.setdefault(a, []).append(n)
         start_ok = set(starts) | set(matched)
         claimed_by = {}           # shipped address -> symbol, from evidence
         claimed_names = set()
@@ -4013,7 +4022,7 @@ def _rows_for_image(tgt, objs, mapfile, linked_path):
                     ov = dword(ope, a + 4 * k)
                     if ov is None or not (otva <= ov < otva + otvs):
                         break
-                    sas = {placed_at[n] for n in at_ours.get(ov, ())
+                    sas = {placed_at[n] for n in at_icf.get(ov, ())
                            if n in placed_at and placed_at[n] in matched}
                     if len(sas) == 1:
                         slot_ident.append((k, sas.pop()))
@@ -4288,6 +4297,15 @@ def _rows_for_image(tgt, objs, mapfile, linked_path):
         holder = {a: n for (lb, a), n in SMALL_SYMS.items()
                   if lb == label and a in small}
         small_at = {n: a for a, n in holder.items()}
+        # A short function whose copy our link folded into another
+        # object's identical one (/OPT:ICF) is at that copy's address: the
+        # map names it under the other object (ours_icf). Which copy the
+        # linker keeps follows its sort of the folded COMDATs, so the
+        # shipped link can keep this object's copy where ours keeps the
+        # other's; either way the code is the same.
+        for n in tiny:
+            if n not in ours_at and n in ours_icf:
+                ours_at[n] = ours_icf[n]
         tiny_ours = sorted(n for n in tiny if n in ours_at and n not in from_lib)
         by_len = {}
         for a in starts:

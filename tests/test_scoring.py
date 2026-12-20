@@ -526,9 +526,11 @@ class Rows(unittest.TestCase):
     """_rows_for_image end to end: a shipped image, our objects, our
     linked image and its map."""
 
-    def score(self, shipped, ours, objs):
+    def score(self, shipped, ours, objs, owners=None):
         """shipped, ours: Image. objs: {file name: coff bytes}. The map
-        lists what `ours` places, under the object that defines it."""
+        lists what `ours` places, under the object that defines it (or
+        the one `owners` names: {symbol: object}, as the map lists a body
+        /OPT:ICF folded into another object's)."""
         t = Tmp()
         sp = t.write("ship.exe", pe(shipped.text, shipped.rdata))
         op = t.write("ours.exe", pe(ours.text, ours.rdata))
@@ -538,6 +540,7 @@ class Rows(unittest.TestCase):
         for n, d in objs.items():
             for f in parse_obj_masked(d):
                 owner.setdefault(f, n)
+        owner.update(owners or {})
         mp = t.write("ours.map", "".join(
             " 0001:%08x       %s %08x f   %s\n" % (a - Image.BASE, n, a,
                                                    owner[n])
@@ -727,6 +730,28 @@ class Rows(unittest.TestCase):
         self.assertIn(ident.get(shipped.at["_f1"]), ("_a", "_b"))
         self.assertEqual(status.get(shipped.at["_f2"]), "todo")
         self.assertFalse([r for r in rows if r[3] == "unplaced"])
+
+    def test_a_short_function_folded_into_another_objects_copy(self):
+        # T (`mov eax, ecx; ret`, x.obj) and U (y.obj) have the same
+        # bytes; our link's /OPT:ICF keeps y.obj's copy, so the map lists
+        # T under y.obj. C, identical, calls T. Shipped, C calls the copy
+        # at 0x040; another of the shape is at 0x060. T is identical
+        # where C calls it, at the address of the copy our link kept.
+        t = bytes.fromhex("8bc1c3")
+        c = b"\xe8\0\0\0\0" + body(7, 48)
+        root, calls = self.caller(["_c", "_v"])
+        shipped = Image([(0x000, "_c", c, [(1, "_t")]),
+                         (0x040, "_t", t, []), (0x060, "_v", t, []),
+                         (0x100, "_root", root, calls)])
+        ours = Image([(0x000, "_c", c, [(1, "_t")]),
+                      (0x040, "_t", t, []), (0x040, "_u", t, [])])
+        objs = {"x.obj": coff_funcs([("_c", c, [(1, "_t", REL32)]),
+                                     ("_t", t, [])]),
+                "y.obj": coff_funcs([("_u", t, [])])}
+        status, _near, ident, _rows = self.score(shipped, ours, objs,
+                                                 owners={"_t": "y.obj"})
+        self.assertEqual(ident.get(shipped.at["_c"]), "_c")
+        self.assertEqual(ident.get(shipped.at["_t"]), "_t")
 
     def test_chosen_hits_do_not_overlap(self):
         # A (0x50 bytes) ends with B's bytes. Shipped: A1 at 0x080 calls
