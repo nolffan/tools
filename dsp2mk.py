@@ -22,7 +22,7 @@ for them, through build.mk's `compile` and `tool` macros:
                   and SUBTRACT CPP applied, less /FD> /Fp"<intdir>\\<project>.pch"
                   (unless the file names its own /Fp)
                   /Fo"<intdir>\\" <source>, in the project's directory
-  every .rc       rc <ADD RSC> /fo"<intdir>\\<name>.res" <source>
+  every .rc       rc <ADD RSC, with the file's own ADD RSC> /fo"<intdir>\\<name>.res" <source>
   custom builds   a source's custom build step (flex, bison) as its
                   commands, run by cmd.exe in the project's directory;
                   an .asm source's step (ml) makes an object of the
@@ -170,6 +170,7 @@ class SourceFile:
         self.path = path
         self.excluded = False
         self.add_cpp, self.sub_cpp = [], []
+        self.add_rsc = []
         self.custom = None          # [command lines]
         self.custom_outputs = []
 
@@ -258,11 +259,13 @@ def parse_dsp(path, want, exact=None):
             sf.add_cpp.extend(split_flags(line[len("# ADD CPP "):]))
         elif line.startswith("# SUBTRACT CPP "):
             sf.sub_cpp.extend(split_flags(line[len("# SUBTRACT CPP "):]))
+        elif line.startswith("# ADD RSC "):
+            sf.add_rsc.extend(split_flags(line[len("# ADD RSC "):]))
     return name, ttype, cfgname, cfg, files
 
 
 # Flags Developer Studio writes as two words (/D "X"): one item each.
-TWO_WORD = ("/D", "/I", "/U", "/FI")
+TWO_WORD = ("/D", "/I", "/U", "/FI", "/d", "/l", "/i")
 
 
 def flag_items(words):
@@ -292,6 +295,19 @@ def apply_cpp(base, add, sub):
             flags = [g for g in flags if g != s]
         else:
             flags = [g for g in flags if not (len(g) == 1 and g[0].startswith(s[0]))]
+    return [w for g in flags for w in g]
+
+
+def apply_rsc(base, add):
+    """The project's rc flags with a file's ADD RSC: a /l the file gives
+    replaces the project's, every other flag is added (Blood II's
+    ClientRes.rc adds /d "_REG" in two configurations)."""
+    flags = flag_items(base)
+    for f in flag_items(add):
+        if f[0].lower() == "/l" and any(g[0].lower() == "/l" for g in flags):
+            flags = [f if g[0].lower() == "/l" else g for g in flags]
+        elif f not in flags:
+            flags.append(f)
     return [w for g in flags for w in g]
 
 
@@ -462,7 +478,7 @@ def main():
                 res = winjoin(wdir, f"{intdir}\\{base}.res")
                 ress.append(res)
                 mk.append(f"$(eval $(call rcfile,{res},{pdir},{q(src)},{winjoin(wdir, src)},"
-                          f"{q(' '.join(cfg.rsc + [f'/fo{intdir}' + chr(92) + base + '.res']))}))")
+                          f"{q(' '.join(apply_rsc(cfg.rsc, sf.add_rsc) + [f'/fo{intdir}' + chr(92) + base + '.res']))}))")
             elif ext == ".lib":
                 libs.append(winjoin(wdir, src))
             elif ext == ".def":
