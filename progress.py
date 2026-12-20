@@ -1946,7 +1946,9 @@ def _verify_shape_hits(tgt, label, matched, placed, funcs, from_lib, rkinds,
         oa, res = ours_at[n], "ok"
         for off, kind in relocs(n):
             ov, sv = operand(ope, oa, off, kind), operand(pe, sa, off, kind)
-            if ov is None or sv is None:
+            if ov is None or sv is None or outside(n, off, ov):
+                # (an array's end is no evidence against a placement
+                # either: see _outside_test)
                 res = "unmapped"
             elif ov in m:
                 if m[ov] != sv:
@@ -1975,6 +1977,8 @@ def _verify_shape_hits(tgt, label, matched, placed, funcs, from_lib, rkinds,
         oa = ours_at[n]
         for off, kind in relocs(n):
             ov, sv = operand(ope, oa, off, kind), operand(pe, sa, off, kind)
+            if ov is not None and outside(n, off, ov):
+                continue
             if ov is not None and sv is not None and ov in m and m[ov] != sv:
                 return (hex(off), hex(ov), hex(m.get(ov, 0)), hex(sv))
             if ov is not None and sv is not None and ov not in m and \
@@ -2189,7 +2193,12 @@ def _outside_test(mapfile):
     evidence for a mapping of our addresses to the shipped ones: the end
     of cmap.cpp's g_VonLines is g_CmapBuildings in our link and 0x7d0a20
     in the shipped image, and it refuted the stub that sets
-    g_CmapBuildings."""
+    g_CmapBuildings. It is no evidence against a placement either: the
+    passes read it as unknown. The end of STLport's prime list
+    (`__stl_prime_list + 28`, in each hashtable's resize and
+    _M_initialize_buckets) is a float constant of our link, which the
+    mapping has from that constant's own uses, and it refuted every hit of
+    Tron 2.0 Object.lto's ten hashtable members."""
     syms = _map_symbols(mapfile) if mapfile else []
     addr = [a for a, _s in syms]
     at = {}
@@ -2435,10 +2444,17 @@ def _verify_long_hits(tgt, label, matched, placed, funcs, from_lib, rkinds,
                 _build_path(a, b) else a == b
         return _cs[(ov, sv)]
 
+    def ours(n, oa, off, kind):
+        # (an array's end is no evidence against a placement either, only
+        # unknown: it is where our link's next global starts, which the
+        # mapping can have from that global's own uses)
+        ov = operand(ope, oa, off, kind)
+        return None if ov is not None and outside(n, off, ov) else ov
+
     def operands(n, sa):
         if (n, sa) not in _ops:
             oa = ours_at[n]
-            _ops[(n, sa)] = [(kind, operand(ope, oa, off, kind),
+            _ops[(n, sa)] = [(kind, ours(n, oa, off, kind),
                               operand(pe, sa, off, kind))
                              for off, kind in relocs(n)]
         return _ops[(n, sa)]
@@ -2476,7 +2492,7 @@ def _verify_long_hits(tgt, label, matched, placed, funcs, from_lib, rkinds,
         maps to, the shipped operand), or None."""
         oa = ours_at[n]
         for off, kind in relocs(n):
-            ov, sv = operand(ope, oa, off, kind), operand(pe, sa, off, kind)
+            ov, sv = ours(n, oa, off, kind), operand(pe, sa, off, kind)
             if ov is None or sv is None:
                 continue
             if (ov in m and m[ov] != sv) or (ov not in m and kind == 0x06 and (
@@ -4462,7 +4478,8 @@ def _rows_for_image(tgt, objs, mapfile, linked_path):
                     continue
                 ov = operand(ope, oa, off, kind)
                 sv = operand(pe, sa, off, kind)
-                if ov is None or sv is None:
+                if ov is None or sv is None or outside_sym(n, off, ov):
+                    # (an array's end: no evidence, either way)
                     res = ("unmapped", None)
                     continue
                 if ov not in m and folded_o(ov):
