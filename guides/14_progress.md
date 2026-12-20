@@ -405,6 +405,19 @@ function through that map.
   the operand agrees: the shipped link folded them too. Other operands of
   a folded group are not evidence. A link without `/OPT:ICF` keeps them
   apart.
+* **An operand at a shipped fold agrees.** The shipped link can fold
+  functions that our link keeps apart (Tron 2.0 CShell.dll 0x1010ff90 is
+  one destructor for several FX classes). When a different function of
+  ours is placed at the shipped operand, and the two have the same bytes
+  and the same relocation targets in our image (the rule of `/OPT:ICF`),
+  the operand agrees. Before this rule, it refuted the stub (SFXMgr's
+  `_$E103`, which calls `~CBaseLineSystemFX`).
+* **A vote maps an operand that the map does not contain.** One wrong
+  placement can put a second address of ours at a shipped address. Then
+  the map does not contain the shipped address. The operand agrees when
+  each row that names our address names that shipped address, at least
+  two rows do this, and more rows do this than name all the other
+  addresses of ours at the shipped address.
 * **The scorer compares a string operand by its content** (180e91e). The
   same string counts as mapped. A different string refutes the placement.
 
@@ -607,9 +620,16 @@ the operand map does for the stubs (`_verify_long_hits`):
    constructor thunks that call `AIVolume`'s constructor go to the three
    shipped addresses whose vtables return the same values.)
 3. An address of ours that our own link's `/OPT:ICF` gave to several
-   functions is unknown, not evidence. (Our Object.lto link gives
+   functions is no one function. (Our Object.lto link gives
    `~LTObjRefNotifier` the address of `~LineSystem::SystemEntry`. The
-   shipped image keeps them apart.)
+   shipped image keeps them apart.) A call to such an address names one
+   function, though: the address and the symbol of the relocation are the
+   key in the map. Tron 2.0 CShell.dll: our `~ACTIVATETYPE` has the
+   address of `~CSnowFXParticleMgr`. Three functions of `CActivateTypeMgr`
+   call it at 0x1016ef40. Thus the `??_G` of `ACTIVATETYPE` goes where
+   it calls 0x1016ef40. Before this rule, it went to 0x10102c30, which
+   calls a destructor of FX classes. Other operands at such an address
+   are not evidence.
 4. It gives each function one hit where nothing refutes it, and each hit
    to one function (a matching). A hit where operands agree goes first.
    The copies of one COMDAT are one function. A function of ours that
@@ -762,13 +782,35 @@ Most contradictions on a project are not bugs in the source. They are
 placements among look-alikes that the evidence before this pass did not
 refute: a `??_G` deleting destructor whose call goes to the destructor of
 a different class, the `_$E` initializers of the statics of two objects,
-two cheat functions of one shape. The row does not become identical at
-the other address: the pass only removes credit. Look at each
+two cheat functions of one shape. Look at each
 contradiction in `datarefs.csv`. If the votes name a different global of
 ours, the source is wrong (for example `g_pChatMsgs` where retail has
 `g_pPickupMsgs`). Correct the source. If the row is at the address of its
 look-alike, pin it (`own_symbols`) at the address that its operands agree
 with.
+
+**A demoted row takes the look-alike that fits it.** Most demoted rows
+held one of several look-alikes, chosen before the evidence that tells
+them apart was placed. Each `??_G` calls its own `??1`, and the small pass
+places the `??1` (by its relocations) after the long pass chose. Tron 2.0
+Object.lto 0x1022a510 held `??_GAINodeView`, and it calls
+`??1CAIHumanStateLaunch`. Thus the pass gives a demoted row the function
+of ours with a hit there that fits best:
+
+* No operand is a contradiction there. An unproven call must name a
+  function of ours whose bytes are where the shipped code calls.
+* An operand that the evidence proves counts 2 (not the function's own
+  code). An unproven call whose callee's bytes are where the shipped code
+  calls counts 1. The function must get 1 or more.
+* When two functions get the same count, the pass takes the first by
+  name. The evidence does not tell them apart, and the row is identical
+  to each, with an unproven operand.
+
+A look-alike that is identical at a different row moves only when it gets
+a higher count here than there. That row is then demoted and takes the
+look-alike that fits it. If no look-alike fits it, the pass cancels the
+move: the shipped image can keep two copies of one function. The scorer
+writes how many rows got a look-alike (`given the look-alike that fits`).
 
 ### Split tails and folded code
 

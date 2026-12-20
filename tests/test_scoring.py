@@ -873,6 +873,114 @@ class Rows(unittest.TestCase):
         self.assertNotEqual(status.get(shipped.at["_f1"]), "identical")
         self.assertNotEqual(status.get(shipped.at["_f2"]), "identical")
 
+    def test_an_arrays_end_is_no_evidence_against_a_look_alike(self):
+        # F reads _list and _list + 28, the end of the list. In our link
+        # the end is where _c starts, which C and D prove is 0x402030 in
+        # the shipped image; the shipped list is followed by other data.
+        # F's shape is at F1 (reads 0x402000 and 0x40201c) and at F2
+        # (another list). The end refutes neither: F1, which A and B
+        # prove by the list's start, holds F (STLport's
+        # `__stl_prime_list + 28`)
+        rd = lambda sd: b"\xa1\0\0\0\0" + body(sd, 40)
+        f = b"\xa1\0\0\0\0\xa1\x1c\0\0\0" + body(7, 40)
+        fs = [("_a", 21), ("_b", 22), ("_c1", 23), ("_c2", 24)]
+        root, calls = self.caller([n for n, _s in fs] + ["_f1", "_f2"])
+        lay = [(0x40 * i, n, rd(sd), []) for i, (n, sd) in enumerate(fs)]
+        shipped = Image(lay + [(0x100, "_f1", f, []), (0x140, "_f2", f, []),
+                               (0x180, "_root", root, calls)])
+        ours = Image(lay + [(0x100, "_f", f, [])])
+        for img, reads in (
+                (shipped, [(0x00, 0x402000), (0x40, 0x402000),
+                           (0x80, 0x402030), (0xc0, 0x402030),
+                           (0x100, 0x402000), (0x105, 0x40201c),
+                           (0x140, 0x402040), (0x145, 0x40205c)]),
+                (ours, [(0x00, 0x402000), (0x40, 0x402000),
+                        (0x80, 0x40201c), (0xc0, 0x40201c),
+                        (0x100, 0x402000), (0x105, 0x40201c)])):
+            text = bytearray(img.text)
+            for o, v in reads:
+                struct.pack_into("<I", text, o + 1, v)
+            img.text = bytes(text)
+            img.rdata = bytes(range(1, 0x81))
+        ours.data_syms = {"_list": 0x402000, "_c": 0x40201c}
+        objs = {"x.obj": coff_funcs(
+            [("_a", rd(21), [(1, "_list", DIR32)]),
+             ("_b", rd(22), [(1, "_list", DIR32)]),
+             ("_c1", rd(23), [(1, "_c", DIR32)]),
+             ("_c2", rd(24), [(1, "_c", DIR32)]),
+             ("_f", f, [(1, "_list", DIR32), (6, "_list", DIR32)])])}
+        status, _near, ident, _rows = self.score(shipped, ours, objs)
+        self.assertEqual(ident.get(shipped.at["_f1"]), "_f")
+        self.assertNotEqual(status.get(shipped.at["_f2"]), "identical")
+
+    def test_a_call_of_a_function_our_link_folded_chooses_a_look_alike(self):
+        # our link folds A and B (one address); the shipped image keeps
+        # them apart. P and Q call A, at SA in the shipped image. G1 and
+        # G2 have one shape; G1 calls X, G2 calls SA. Ours, G, calls A:
+        # the address is no one function, but the call names A, which P
+        # and Q prove: G is G2
+        x = body(5)
+        f = b"\xe8\0\0\0\0" + body(7, 48)
+        d = body(9, 24)
+        p, q = b"\xe8\0\0\0\0" + body(11, 40), b"\xe8\0\0\0\0" + body(12, 40)
+        root, calls = self.caller(["_g1", "_g2", "_p", "_q", "_sa", "_sb"])
+        shipped = Image([(0x000, "_x", x, []), (0x040, "_sa", d, []),
+                         (0x080, "_sb", d, []),
+                         (0x0c0, "_p", p, [(1, "_sa")]),
+                         (0x100, "_q", q, [(1, "_sa")]),
+                         (0x140, "_g1", f, [(1, "_x")]),
+                         (0x180, "_g2", f, [(1, "_sa")]),
+                         (0x200, "_root", root, calls)], size=0x300)
+        ours = Image([(0x000, "_x", x, []), (0x040, "_a", d, []),
+                      (0x040, "_b", d, []),
+                      (0x0c0, "_p", p, [(1, "_a")]),
+                      (0x100, "_q", q, [(1, "_a")]),
+                      (0x140, "_g", f, [(1, "_a")])])
+        objs = {"x.obj": coff_funcs([("_x", x, []), ("_a", d, []),
+                                     ("_b", d, []),
+                                     ("_p", p, [(1, "_a", REL32)]),
+                                     ("_q", q, [(1, "_a", REL32)]),
+                                     ("_g", f, [(1, "_a", REL32)])])}
+        status, _near, ident, _rows = self.score(shipped, ours, objs)
+        self.assertEqual(ident.get(shipped.at["_p"]), "_p")
+        self.assertEqual(ident.get(shipped.at["_g2"]), "_g")
+        self.assertNotEqual(status.get(shipped.at["_g1"]), "identical")
+
+    def shipped_fold(self, stub_calls):
+        """Ours has A and B, the same bytes, each calling X, at two
+        addresses (our link does not fold them). The shipped link folds
+        them: one copy, F. S, a stub, calls `stub_calls` in our build and
+        F in the shipped one."""
+        x = body(5)
+        f = b"\xe8\0\0\0\0" + body(7, 48)
+        stub = b"\x6a\x00\xe8\0\0\0\0\x59\xc3"
+        root, calls = self.caller(["_f", "_s"])
+        shipped = Image([(0x000, "_x", x, []),
+                         (0x080, "_f", f, [(1, "_x")]),
+                         (0x100, "_root", root, calls),
+                         (0x140, "_s", stub, [(3, "_f")])])
+        ours = Image([(0x000, "_x", x, []),
+                      (0x080, "_a", f, [(1, "_x")]),
+                      (0x0c0, "_b", f, [(1, "_x")]),
+                      (0x140, "_s", stub, [(3, stub_calls)])])
+        objs = {"x.obj": coff_funcs([("_x", x, []),
+                                     ("_a", f, [(1, "_x", REL32)]),
+                                     ("_b", f, [(1, "_x", REL32)]),
+                                     ("_s", stub, [(3, stub_calls,
+                                                    REL32)])])}
+        return shipped, self.score(shipped, ours, objs)
+
+    def test_a_stub_calling_the_copy_the_shipped_link_folded_verifies(self):
+        # one of A and B is identical at F; S calls the other: by the
+        # rule of /OPT:ICF they are one function, so S verifies at F
+        # (Tron 2.0 CShell.dll 0x1010ff90, one trivial destructor of
+        # several FX classes, which SFXMgr's _$E103 calls)
+        shipped, (_s, _n, ident, _r) = self.shipped_fold("_a")
+        other = "_b" if ident.get(shipped.at["_f"]) == "_a" else "_a"
+        shipped, (status, _n, ident, _r) = self.shipped_fold(other)
+        self.assertNotEqual(ident.get(shipped.at["_f"]), other)
+        self.assertEqual(status.get(shipped.at["_s"]), "identical")
+
 
 class DataRefs(unittest.TestCase):
     """_verify_datarefs: an identical row whose operand names another
@@ -986,6 +1094,46 @@ class DataRefs(unittest.TestCase):
         status, _near, ident, _rows = self.score(shipped, ours, objs)
         for n, _s in cs:
             self.assertEqual(ident.get(shipped.at[n]), n)
+
+    def test_a_demoted_look_alike_row_takes_the_look_alike_that_fits(self):
+        # F1 calls X, F2 calls Y (each identical at its one address); ours
+        # of them, FX and FY, have the same masked bytes. An earlier pass
+        # chose each where the other one belongs, as the long pass does
+        # when the callees are placed only after it, by the small pass
+        # (here: the two placements swapped before the operand check).
+        # The operand check finds each contradicted, and gives each row
+        # the look-alike whose operand it proves (Tron 2.0 Object.lto
+        # 0x1022a510: it held ??_GAINodeView, and calls
+        # ??1CAIHumanStateLaunch)
+        x, y = body(5), body(6)
+        f = b"\xe8\0\0\0\0" + body(7, 48)
+        root, calls = self.caller(["_f1", "_f2", "_x", "_y"])
+        shipped = Image([(0x000, "_x", x, []), (0x040, "_y", y, []),
+                         (0x080, "_f1", f, [(1, "_x")]),
+                         (0x0c0, "_f2", f, [(1, "_y")]),
+                         (0x100, "_root", root, calls)])
+        ours = Image([(0x000, "_x", x, []), (0x040, "_y", y, []),
+                      (0x080, "_fx", f, [(1, "_x")]),
+                      (0x0c0, "_fy", f, [(1, "_y")])])
+        objs = {"x.obj": coff_funcs([("_x", x, []), ("_y", y, []),
+                                     ("_fx", f, [(1, "_x", REL32)]),
+                                     ("_fy", f, [(1, "_y", REL32)])])}
+        a1, a2 = shipped.at["_f1"], shipped.at["_f2"]
+        keep = progress._verify_datarefs
+
+        def swapped(tgt, label, *rest, **kw):
+            ps = progress.PLACED_SYMS
+            ps[(label, a1)], ps[(label, a2)] = ps[(label, a2)], ps[(label, a1)]
+            return keep(tgt, label, *rest, **kw)
+        progress._verify_datarefs = swapped
+        try:
+            status, near, ident, _rows = self.score(shipped, ours, objs)
+        finally:
+            progress._verify_datarefs = keep
+        self.assertEqual(progress.DATAREF_COUNTS["T.exe"]["repaired"], 2)
+        self.assertEqual(ident.get(a1), "_fx")
+        self.assertEqual(ident.get(a2), "_fy")
+        self.assertFalse(near)
 
     def literal_images(self, ship_strings, fence=False):
         """F and G each pass a string; ours pools one literal. The shipped

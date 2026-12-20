@@ -2289,7 +2289,7 @@ def _verify_long_hits(tgt, label, matched, placed, funcs, from_lib, rkinds,
 
     ours_at = _ours_at(funcs, from_lib, layout, ope)
 
-    def operand(which, fa, off, kind):
+    def operand(which, fa, off, kind, n=None):
         v = dword(which, fa + off)
         if v is None:
             return None
@@ -2305,9 +2305,17 @@ def _verify_long_hits(tgt, label, matched, placed, funcs, from_lib, rkinds,
         if which is ope and not any(lo <= r < hi for lo, hi in o_secs):
             return None
         # (one of our addresses that our link's /OPT:ICF gave to several
-        # functions is no one function: unknown)
+        # functions is no one function. A call of n's names one, though:
+        # (the address, the symbol) is the key, which the calls of that
+        # symbol in the proven functions map. Tron 2.0 CShell.dll: our
+        # ??1ACTIVATETYPE is ??1CSnowFXParticleMgr's address; the three
+        # functions of CActivateTypeMgr that call it prove it at
+        # 0x1016ef40, and ??_GACTIVATETYPE then calls it there, not at
+        # 0x1010ff90, a destructor of several FX classes.)
         if which is ope and r in folded:
-            return None
+            sym = RELOC_TARGETS.get(n, {}).get(off, (None,))[0] \
+                if n is not None and kind == 0x14 else None
+            return (r, sym) if sym else None
         return r
 
     def relocs(n):
@@ -2365,9 +2373,8 @@ def _verify_long_hits(tgt, label, matched, placed, funcs, from_lib, rkinds,
             oa, sa = ours_at[n], at[n]
             pairs = [] if oa in folded else [(oa, sa)]
             for off, kind in relocs(n):
-                ov, sv = operand(ope, oa, off, kind), operand(pe, sa, off, kind)
-                if ov is not None and sv is not None and \
-                        not outside(n, off, ov):
+                ov, sv = ours(n, oa, off, kind), operand(pe, sa, off, kind)
+                if ov is not None and sv is not None:
                     pairs.append((ov, sv))
             for ov, sv in pairs:
                 fwd.setdefault(ov, set()).add(sv)
@@ -2376,8 +2383,13 @@ def _verify_long_hits(tgt, label, matched, placed, funcs, from_lib, rkinds,
             if nm in s_imp:
                 fwd.setdefault(slot, set()).add(s_imp[nm])
                 rev.setdefault(s_imp[nm], set()).add(slot)
+
+        def one(ovs):
+            # (the symbols our link folded at one address are one of ours)
+            return len({o[0] if isinstance(o, tuple) else o
+                        for o in ovs}) == 1
         return {o: next(iter(ss)) for o, ss in fwd.items()
-                if len(ss) == 1 and len(rev[next(iter(ss))]) == 1}
+                if len(ss) == 1 and one(rev[next(iter(ss))])}
 
     syms = _map_symbols(mapfile)
     saddr = [a for a, _s in syms]
@@ -2465,8 +2477,8 @@ def _verify_long_hits(tgt, label, matched, placed, funcs, from_lib, rkinds,
         # (an array's end is no evidence against a placement either, only
         # unknown: it is where our link's next global starts, which the
         # mapping can have from that global's own uses)
-        ov = operand(ope, oa, off, kind)
-        return None if ov is not None and outside(n, off, ov) else ov
+        ov = operand(ope, oa, off, kind, n)
+        return None if isinstance(ov, int) and outside(n, off, ov) else ov
 
     def operands(n, sa):
         if (n, sa) not in _ops:
@@ -2519,9 +2531,10 @@ def _verify_long_hits(tgt, label, matched, placed, funcs, from_lib, rkinds,
                         cstring(ope, ov) != cstring(pe, sv) and
                         not _build_path(cstring(ope, ov),
                                         cstring(pe, sv))))):
-                j = bisect.bisect_right(saddr, ov) - 1
+                oa_ = ov[0] if isinstance(ov, tuple) else ov
+                j = bisect.bisect_right(saddr, oa_) - 1
                 return (hex(off), syms[j][1] if j >= 0 else "?",
-                        hex(ov - syms[j][0]) if j >= 0 else "",
+                        hex(oa_ - syms[j][0]) if j >= 0 else "",
                         hex(m.get(ov, 0)), hex(sv))
         return None
 
@@ -3365,6 +3378,156 @@ def _verify_datarefs(tgt, label, matched, paired, funcs, from_lib, rkinds,
         for sa, v in new.items():
             demoted[sa] = v
             del rows_live[sa]
+
+    # A DEMOTED ROW TAKES THE LOOK-ALIKE THAT FITS IT. A row demoted here
+    # held one of several functions of ours with the same masked bytes,
+    # chosen before the evidence that tells them apart was placed: each
+    # ??_G of a shape calls its own ??1, which only the small pass places
+    # (by relocation), after the long look-alike pass chose. Tron 2.0
+    # Object.lto 0x1022a510 held ??_GAINodeView, and calls
+    # ??1CAIHumanStateLaunch; ??_GCAIHumanStateLaunch was near at
+    # 0x1022d4a0. The row is then given the look-alike (a function of ours
+    # with a hit there) that fits it best:
+    #
+    #   * no operand refutes it, and no unproven call of it names a
+    #     function of ours whose bytes are not where the shipped one calls;
+    #   * a proven operand (beyond its own code) counts 2, an unproven call
+    #     whose callee's bytes are where the shipped one calls counts 1, and
+    #     it needs at least 1;
+    #   * of the best, the first by name: when several fit as well, the
+    #     evidence does not tell them apart (the operands they share prove
+    #     them all alike), and the row is identical to each, with an
+    #     operand unproven, as a row the long pass placed is.
+    #
+    # A look-alike identical at another row moves here only when it fits
+    # this row better than that one. That row is then demoted in turn, and
+    # takes the look-alike that fits it; when none does, the move is
+    # undone (the shipped image can keep two copies of one function: an
+    # identical row is not given up for another one).
+    def bare(n):
+        sym = n.split(":", 1)[-1]
+        return n if re.match(r"_?\$E|\?\?__[EF]", sym) else sym
+    hit_of = {}
+    if demoted:
+        for n2, hs in all_hits.items():
+            for h in hs:
+                hit_of.setdefault(h, []).append(n2)
+    fns_at = {}
+    for m_, a_ in ours_at.items():
+        if m_ in funcs:
+            fns_at.setdefault(a_, []).append(m_)
+
+    def callee_fits(ov, sv):
+        """True, False (none of our functions at ov has its masked bytes at
+        sv), or None (no function of ours starts at ov)."""
+        ns = fns_at.get(ov)
+        if not ns:
+            return None
+        for m_ in ns:
+            code, mask = funcs[m_]
+            ln = code_len(m_)
+            b = raw(pe, sv, ln)
+            if b is not None and all(i in mask or b[i] == code[i]
+                                     for i in range(ln)):
+                return True
+        return False
+
+    repaired = {}
+    stolen = []                # (row emptied, row given, its old entry)
+    why = {int(w, 16) for w in os.environ.get("PROGRESS_LONG_WHY", "")
+           .split(",") if w}
+    for _round in range(6):
+        if not demoted:
+            break
+        iv, ivs, fwd, rev = build(rows_live)
+        ship_of = {}
+        for a, m in rows_live.items():
+            ship_of.setdefault(ours_at[m], set()).add(a)
+        live = {bare(m): a for a, m in rows_live.items()}
+
+        def fit(n2, at):
+            """(n2's score at `at`, its verdicts there), or (None, ...)
+            when an operand refutes it. A proven operand counts 2, an
+            unproven call whose callee of ours has its bytes where the
+            shipped one calls 1; such a call whose callee's bytes are not
+            there refutes it."""
+            oa2 = ours_at[n2]
+            out = []
+            for off, kind in relocs(n2):
+                ov, sv = operand(ope, oa2, off, kind), \
+                    operand(pe, at, off, kind)
+                st, want, ev = judge(at, n2, off, kind, ov, sv, iv, ivs,
+                                     fwd, rev)
+                out.append((st, off, ov, want, sv, ev))
+            if any(v[0] == "contradiction" for v in out):
+                return None, out
+            calls = [callee_fits(v[2], v[4]) for v in out
+                     if v[0] != "ok" and kind_of(n2, v[1]) == 0x14 and
+                     v[2] is not None and v[4] is not None]
+            if False in calls:
+                return None, out
+            return 2 * sum(1 for v in out if v[0] == "ok" and
+                           v[5] not in ("itself", "absolute")) + \
+                calls.count(True), out
+
+        took = 0
+        for sa in sorted(demoted):
+            if sa not in demoted:
+                continue
+            fits = {}
+            for n2 in sorted(hit_of.get(sa, ())):
+                if n2 not in ours_at or n2 not in funcs or n2 in from_lib:
+                    continue
+                held = live.get(bare(n2))
+                if held == sa:
+                    continue
+                sc, out = fit(n2, sa)
+                if sa in why:
+                    print("    look-alike at", hex(sa), n2, sc,
+                          "held at %#x" % held if held is not None else "",
+                          [(v[0], hex(v[1]), v[5]) for v in out],
+                          file=sys.stderr)
+                if not sc:
+                    continue
+                if held is not None:
+                    # (identical at another row: it moves here only when
+                    # its operands are proven better here than there)
+                    sc2, _o = fit(rows_live[held], held)
+                    if sc2 is not None and sc2 >= sc:
+                        continue
+                fits.setdefault(ours_at[n2], (sc, n2, out, held))
+            if not fits:
+                continue
+            best = max(f[0] for f in fits.values())
+            _sc, n2, out, held = min(f for f in fits.values()
+                                     if f[0] == best)
+            if held is not None:
+                old = rows_live.pop(held)
+                repaired.pop(held, None)
+                demoted[held] = (old, ("moved", 0, None, None, None,
+                                       "proven better at 0x%x" % sa))
+                stolen.append((held, sa, demoted[sa]))
+            del demoted[sa]
+            rows_live[sa] = rows[sa] = repaired[sa] = n2
+            verdicts[sa] = out
+            live[bare(n2)] = sa
+            took += 1
+        if not took:
+            break
+    # (a move that left its old row with nothing that fits there is
+    # undone: the shipped image can keep two copies of one function, and
+    # an identical row is not given up for another one)
+    for held, sa, ent in reversed(stolen):
+        if held not in demoted or held in repaired:
+            continue
+        n2 = rows_live.get(sa)
+        old = demoted.pop(held)[0]
+        rows_live[held] = rows[held] = old
+        if n2 is not None:
+            del rows_live[sa]
+            repaired.pop(sa, None)
+            rows[sa] = ent[0]
+            demoted[sa] = ent
     cnt = DATAREF_COUNTS[label]
     cnt["checked"] = len(rows)
     why = {int(w, 16) for w in os.environ.get("PROGRESS_LONG_WHY", "")
@@ -3397,9 +3560,22 @@ def _verify_datarefs(tgt, label, matched, paired, funcs, from_lib, rkinds,
             cnt["unproven"] += 1
         if "equivalent" in sts:
             cnt["equivalent"] += 1
+    moved = {bare(n) for n in repaired.values()}
+    for sa, n in sorted(repaired.items()):
+        PLACED_SYMS[(label, sa)] = n
+        for b in [b for b, m in paired.items() if bare(m) == bare(n)]:
+            # (paired near before: identical here now)
+            del paired[b]
+            NEAR_PAIRS[:] = [r for r in NEAR_PAIRS
+                             if not (r[0] == label and r[1] == b)]
+        if sa in why or os.environ.get("PROGRESS_SHAPE_LOG"):
+            print("    repaired", hex(sa), "with", n, file=sys.stderr)
     for sa, (n, (st, off, ov, want, sv, ev)) in sorted(demoted.items()):
         del matched[sa]
         PLACED_SYMS.pop((label, sa), None)
+        if bare(n) in moved:
+            # (its function is identical at another row now)
+            continue
         paired[sa] = n
         NEAR_PAIRS.append((label, sa, sizes.get(sa, 0), n, sa + code_len(n)))
         if sa in why or os.environ.get("PROGRESS_SHAPE_LOG"):
@@ -3408,9 +3584,12 @@ def _verify_datarefs(tgt, label, matched, paired, funcs, from_lib, rkinds,
                   "-" if want is None else hex(want), "shipped", hex(sv), ev,
                   file=sys.stderr)
     cnt["contradicted"] = len(demoted)
+    cnt["repaired"] = len(repaired)
     print(f"  {label}: operands of identical rows: {len(rows)} checked, "
           f"{len(demoted)} contradicted (near), {cnt['unproven']} with an "
-          f"unproven operand, {cnt['equivalent']} naming an equivalent copy",
+          f"unproven operand, {cnt['equivalent']} naming an equivalent copy"
+          + (f", {len(repaired)} given the look-alike that fits"
+             if repaired else ""),
           file=sys.stderr)
     return demoted
 
@@ -4458,11 +4637,12 @@ def _rows_for_image(tgt, objs, mapfile, linked_path):
                    if sa in matched and n in ours_at}
 
         def mapping():
-            fwd, rev = {}, {}
+            fwd, rev, cnt = {}, {}, {}
 
             def note(ov, sv):
                 fwd.setdefault(ov, set()).add(sv)
                 rev.setdefault(sv, set()).add(ov)
+                cnt[(ov, sv)] = cnt.get((ov, sv), 0) + 1
 
             for n, sa in ident_n.items():
                 oa = ours_v[n]
@@ -4495,10 +4675,21 @@ def _rows_for_image(tgt, objs, mapfile, linked_path):
                     note(ov, sv)
             m = _Mapping(unique(fwd, rev))
             m.names = _name_map(ident_n.items())
+            m.inv = {sv: ov for ov, sv in sorted(m.items())}
+            m.fwd, m.rev, m.cnt = fwd, rev, cnt
             return m, set(m.values())
 
         def check(n, sa, m, seen_s):
             """'ok', 'refuted' (with the offset), 'unmapped' or 'bytes'."""
+            r = _check(n, sa, m, seen_s)
+            if sa in small_why:
+                print("    small at", hex(sa), n, r, file=sys.stderr)
+            return r
+
+        small_why = {int(w, 16) for w in os.environ.get(
+            "PROGRESS_LONG_WHY", "").split(",") if w}
+
+        def _check(n, sa, m, seen_s):
             if not fits_at(n, sa):
                 return "bytes", None
             end = blen(n)
@@ -4518,6 +4709,9 @@ def _rows_for_image(tgt, objs, mapfile, linked_path):
                     # placed identical)
                     v = _by_name(m, RELOC_TARGETS.get(n, {}).get(
                         off, (None,))[0], _names_at[ov], sv)
+                    if v is None and (icf_there(m, ov, sv, seen_s) or
+                                      voted(m, ov, sv)):
+                        continue
                     if v is None:
                         res = ("unmapped", None)
                     elif v == "refuted":
@@ -4527,13 +4721,43 @@ def _rows_for_image(tgt, objs, mapfile, linked_path):
                     if m[ov] != sv:
                         return "refuted", (off, ov, m[ov], sv)
                 elif sv in seen_s:
-                    return "refuted", (off, ov, None, sv)
-                else:
+                    if not icf_there(m, ov, sv, seen_s):
+                        return "refuted", (off, ov, None, sv)
+                elif not voted(m, ov, sv):
                     res = ("unmapped", None)
             return res
 
         def folded_o(ov):
             return ov in map_folded
+
+        def icf_there(m, ov, sv, seen_s):
+            """Another function of ours is placed at sv, and it is ov's
+            function by /OPT:ICF's rule: the shipped link folded them, so
+            sv is ov's too. Tron 2.0 CShell.dll 0x1010ff90 is one trivial
+            destructor for several FX classes: SFXMgr's _$E103 calls
+            ??1CBaseLineSystemFX, and the long look-alikes placed
+            ??1CDynamicOccluderVolumeFX there."""
+            inv = getattr(m, "inv", None)
+            if inv is None:
+                inv = {s_: o for o, s_ in sorted(m.items())}
+            o2 = inv.get(sv) if sv in seen_s else None
+            return o2 is not None and icf_same((ov, o2))
+
+        def voted(m, ov, sv):
+            """ov maps to sv by a vote, where the mapping has no pair (another
+            of ours is seen at sv too): every row that names ov names sv
+            there, at least two do, and more than name all the others of
+            ours seen at sv. (One look-alike placed by position names its
+            own destructor at the shipped destructor that SFXMgr's
+            _$E103 calls, Tron 2.0 CShell.dll 0x1010ff90.)"""
+            fwd, rev, cnt = (getattr(m, k, None) for k in ("fwd", "rev",
+                                                            "cnt"))
+            if fwd is None or fwd.get(ov) != {sv}:
+                return False
+            n_ = cnt.get((ov, sv), 0)
+            rest = sum(cnt.get((o, sv), 0) for o in rev.get(sv, ())
+                       if o != ov)
+            return n_ >= 2 and n_ > rest
 
         holder = {a: n for (lb, a), n in SMALL_SYMS.items()
                   if lb == label and a in small}
@@ -4587,9 +4811,13 @@ def _rows_for_image(tgt, objs, mapfile, linked_path):
                 if n in small_at:
                     cand.append(small_at[n])
                 rel = rkinds.get(n, {})
+                # (an operand counts when the mapping has it, or when every
+                # row that names it names one shipped address: check
+                # weighs that one by its votes)
                 if rel and all(operand(ope, oa, o, k) in m or (
                         folded_o(operand(ope, oa, o, k)) and
-                        _names_at[operand(ope, oa, o, k)] & set(m.names))
+                        _names_at[operand(ope, oa, o, k)] & set(m.names)) or
+                        len(m.fwd.get(operand(ope, oa, o, k), ())) == 1
                         for o, k in rel.items()):
                     cand += by_len.get(blen(n), [])
                 for sa in dict.fromkeys(cand):
