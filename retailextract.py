@@ -86,7 +86,11 @@ Every file the steps write is recorded in <gamedir>/MANIFEST.txt
 lists every PE file in the directory with its origin, failing on any that
 is neither built here, nor third-party runtime, nor the modern build's
 open-source replacement (EXT) -- or on any PE file still
-inside a .rez archive.
+inside a .rez archive that the build did not make of its own binaries
+(a .rez whose MANIFEST.txt origin is `built ...`). A project that has no source yet for some of its
+binaries (Shogo's engine and launcher) may copy the retail ones with the
+origin `INTERIM <release>:<file>`: the audit lists and counts them apart,
+and does not fail on them.
 
 `art` reads resources out of one retail image (<image>, its path in the
 retail install) and writes them into <resdir> as the files a resource
@@ -435,15 +439,24 @@ def cmd_audit(gamedir):
             if head == b"MZ":
                 origin = man.rows.get(rel, "UNKNOWN")
                 # only what we built and the third-party runtime belong
-                # in a game directory (a RETAIL row is a stale manifest's)
-                if not origin.startswith(("built ", "THIRD-PARTY ", "EXT ")):
+                # in a game directory (a RETAIL row is a stale manifest's);
+                # an INTERIM row is a retail binary the project has no
+                # source for yet, which build/all.sh puts there knowingly
+                if not origin.startswith(("built ", "THIRD-PARTY ", "EXT ", "INTERIM ")):
                     bad += 1
                 rows.append((origin, rel, full.stat().st_size))
             elif fn.lower().endswith(".rez"):
+                # an archive the build made of its own binaries (Shogo's
+                # ShogoL.rez) holds what we built; in any other the
+                # retail binaries must have been zeroed
+                ours = man.rows.get(rel, "").startswith("built ")
                 for ename, _pos, sz in rez_pe_entries(full):
-                    rows.append(("INSIDE A REZ ARCHIVE", f"{rel}:{ename}", sz))
-                    bad += 1
-    order = {"built": 0, "EXT": 1, "THIRD-PARTY": 2}
+                    if ours:
+                        rows.append((man.rows[rel], f"{rel}:{ename}", sz))
+                    else:
+                        rows.append(("INSIDE A REZ ARCHIVE", f"{rel}:{ename}", sz))
+                        bad += 1
+    order = {"built": 0, "EXT": 1, "THIRD-PARTY": 2, "INTERIM": 3}
     rows.sort(key=lambda r: (order.get(r[0].split()[0], 3), r[1].lower()))
     print(f"{'size':>9}  {'file':<24} origin")
     for origin, rel, sz in rows:
@@ -451,7 +464,9 @@ def cmd_audit(gamedir):
     count = lambda kind: sum(1 for r in rows if r[0].startswith(kind))
     print(f"{len(rows)} PE files: {count('built')} built from our source, "
           + (f"{count('EXT')} open-source replacements (build/ext.sh), " if count('EXT') else "")
-          + f"{count('THIRD-PARTY')} third-party runtime, {bad} unaccounted for")
+          + f"{count('THIRD-PARTY')} third-party runtime, "
+          + (f"{count('INTERIM')} retail binaries with no source yet (INTERIM), " if count('INTERIM') else "")
+          + f"{bad} unaccounted for")
     return 1 if bad else 0
 
 
