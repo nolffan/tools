@@ -1763,7 +1763,8 @@ def _ours_at(funcs, from_lib, layout, ope):
 
 
 def _verify_shape_hits(tgt, label, matched, placed, funcs, from_lib, rkinds,
-                       all_hits, mapfile, pe, text, tva, start_set=()):
+                       all_hits, mapfile, pe, text, tva, start_set=(),
+                       again=False):
     """IDENTICAL BY SHAPE, CHECKED BY WHAT IT CALLS. A function placed by
     its masked bytes with more than one hit (a one-call forwarder, a
     GenRemoveAll's `push alloc; push 0; call SetSize2`) took one of its
@@ -1797,8 +1798,20 @@ def _verify_shape_hits(tgt, label, matched, placed, funcs, from_lib, rkinds,
     another's. A body our link folded into another object's
     identical one (the map lists it under that object) is checked at that
     address. Placements that check out join the mapping, and the pass
-    repeats until nothing moves."""
-    SHAPE_MOVED[:] = [r for r in SHAPE_MOVED if r[0] != label]
+    repeats until nothing moves.
+
+    It runs twice. The second time (`again`), after _verify_long_hits,
+    the long look-alikes that pass proved join the mapping too. A stub
+    can call a function that only the long pass places: Shogo's
+    Object.lto has 127 `Default<Class>Constructor` stubs (`if (p) jmp
+    <Class>::<Class>`), and the constructors they jump to recur in
+    shape from class to class (SHOGO_Akuma's, SHOGO_Andra5's, ... store
+    the same constants), so no constructor has one hit. Before the long
+    pass, nothing maps what such a stub jumps to; the stubs kept the
+    addresses that name order gave them, and the check of identical
+    rows found them contradicted."""
+    if not again:
+        SHAPE_MOVED[:] = [r for r in SHAPE_MOVED if r[0] != label]
     our_img = built_image(tgt)
     layout = _our_layout(mapfile) if mapfile else None
     if not our_img or not layout:
@@ -1852,7 +1865,13 @@ def _verify_shape_hits(tgt, label, matched, placed, funcs, from_lib, rkinds,
 
     ambiguous = {n for n in at if n not in placed and relocs(n) and
                  len(all_hits.get(n, ())) > 1 and stub(n)}
-    SHAPE_OK[label] = set()
+    # (the second run: what the long pass proved, and the stubs the first
+    # run checked out, prove the mapping; the rest of the stubs are
+    # looked at again)
+    long_ok = LONG_OK.get(label, set()) if again else set()
+    shape_ok0 = SHAPE_OK.get(label, set()) if again else set()
+    ambiguous -= shape_ok0
+    SHAPE_OK[label] = set(shape_ok0)
     if not ambiguous:
         return
     o_imp, s_imp = {}, {}
@@ -2024,7 +2043,7 @@ def _verify_shape_hits(tgt, label, matched, placed, funcs, from_lib, rkinds,
     late = []
     stuck = set()
     for _round in range(16):
-        m, seen_s = mapping([n for n in at if n in good or (
+        m, seen_s = mapping([n for n in at if n in good or n in long_ok or n in shape_ok0 or (
             n not in ambiguous and (n in placed or len(all_hits.get(n, ())) <= 1))])
         moved = False
         for n in sorted(ambiguous):
@@ -2084,7 +2103,7 @@ def _verify_shape_hits(tgt, label, matched, placed, funcs, from_lib, rkinds,
     # passes among them -- provided no other function of ours fits there
     # too: two that both check out say nothing about which.
     took = 0
-    m, seen_s = mapping([n for n in at if n in good or (
+    m, seen_s = mapping([n for n in at if n in good or n in long_ok or n in shape_ok0 or (
         n not in ambiguous and (n in placed or len(all_hits.get(n, ())) <= 1))])
     held = set(at) | {n for (lb, _a), n in PLACED_SYMS.items() if lb == label}
     held_names = {n.split(":", 1)[-1] for n in held}
@@ -2109,7 +2128,7 @@ def _verify_shape_hits(tgt, label, matched, placed, funcs, from_lib, rkinds,
         took += 1
         if os.environ.get("PROGRESS_SHAPE_LOG"):
             print("    free", hex(sa), "taken by", ns[0], file=sys.stderr)
-    SHAPE_OK[label] = {n for n in good if n in at}
+    SHAPE_OK[label] = {n for n in good if n in at} | {n for n in shape_ok0 if n in at}
     for n in sorted(first):
         if at.get(n) != first[n]:
             SHAPE_MOVED.append((label, n, first[n], at.get(n)))
@@ -3648,6 +3667,8 @@ def _rows_for_image(tgt, objs, mapfile, linked_path):
     long_nowhere, long_left = _verify_long_hits(tgt, label, matched, placed, funcs,
                                      from_lib, rkinds, all_hits, mapfile, pe,
                                      text, tva, start_set)
+    _verify_shape_hits(tgt, label, matched, placed, funcs, from_lib, rkinds,
+                       all_hits, mapfile, pe, text, tva, start_set, again=True)
     # A function every hit of which a literal refutes, and that no later
     # pass placed, is identical nowhere too: its bytes occur, but what it
     # names is not there. Before, it was neither paired nor unplaced, and
