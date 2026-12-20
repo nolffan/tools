@@ -392,6 +392,7 @@ def main():
         objs, ress, libs = [], [], []
         defs = []                   # the .def file, as the project dir sees it
         pch_objs = []               # (object, c|u|x for /Yc, /Yu, /YX) in file order
+        pch_info = {}               # object -> (its source, its /Fp as the project dir sees it)
         generated = []              # the outputs of custom build steps
         # /FD (the minimal-rebuild dependency file) writes vc60.idb in the
         # project directory, which parallel compiles would fight over; it
@@ -474,7 +475,9 @@ def main():
                           f"{q(' '.join(cmd))},wine-drives))")
                 if pch:
                     kind = next(f[2] for f in flags if f[:3] in ("/Yc", "/Yu", "/YX")).lower()
+                    fp = next(f[3:] for f in cmd if f[:3] == "/Fp")
                     pch_objs.append((obj, kind))
+                    pch_info[obj] = (winjoin(wdir, src), fp.strip('"').replace("\\", "/"))
             elif ext == ".rc":
                 base = os.path.splitext(ntpath.basename(src))[0]
                 res = winjoin(wdir, f"{intdir}\\{base}.res")
@@ -504,6 +507,19 @@ def main():
             yx.sort(key=lambda o: ntpath.basename(o).lower() != first)
         for prev, nxt in zip(yx, yx[1:]):
             mk.append(f"{nxt}: {prev}")
+        # A /YX compile reads the precompiled header that an earlier one
+        # wrote, and what it reads changes the code (VC5 orders ties and
+        # COMDATs by it, guides/23_declaration_count.md). So the chain starts
+        # from no header, as Developer Studio's Rebuild All does: the first
+        # compile deletes it (PCH_RESET_<object>, for the project's compile
+        # macro), and an edit to any source of the chain compiles the chain
+        # again from its first object.
+        if yx:
+            # before the project's compile rules, which expand it
+            mk.insert(mark, f"PCH_RESET_{yx[0]} := {pch_info[yx[0]][1]}")
+            rest = [pch_info[o][0] for o in yx[1:]]
+            if rest:
+                mk.append(f"{yx[0]}: {' '.join(rest)}")
         if makers:
             pch_makers[key] = makers[0]
         # the output
