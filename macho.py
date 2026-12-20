@@ -18,7 +18,7 @@ inventory in progress/engine/ from it).
 
 [file] is a path, or `engine` (the default) or `server`, which resolve under
 the installed Mac release (from your own two USA Mac discs). Give its
-directory with `--root <dir>` or $NOLF2SRC_MAC: one of the two is necessary
+directory with `--root <dir>` or $NOLF2SRC_MAC_DIR: one of the two is necessary
 for `engine` and `server`.
 
 Plain Python 3, no dependencies. The demangler (`demangle()`) follows the
@@ -46,10 +46,10 @@ S_TYPE_MASK, S_SYMBOL_STUBS = 0xff, 0x8
 def resolve(arg, root=None):
     """A file argument: a path, or `engine` / `server` under the Mac install."""
     if arg in KNOWN:
-        root = root or os.environ.get("NOLF2SRC_MAC")
+        root = root or os.environ.get("NOLF2SRC_MAC_DIR")
         if not root:
             sys.exit("macho.py: %s needs the Mac release's directory: give --root <dir> "
-                     "or $NOLF2SRC_MAC" % arg)
+                     "or $NOLF2SRC_MAC_DIR" % arg)
         return os.path.join(root, KNOWN[arg])
     return arg
 

@@ -14,7 +14,7 @@ writes, deterministically (the same inputs give the same bytes):
 <Dev/Source> is the F.E.A.R. source tree's Dev/Source (its `runtime/` is
 LithTech Jupiter, NOLF2's engine line: docs/engine/fear_mapping.md).
 <mac-release> is the directory of the Mac release (USA), installed from your
-own discs. --root is necessary unless $NOLF2SRC_MAC gives the directory.
+own discs. --root is necessary unless $NOLF2SRC_MAC_DIR gives the directory.
 
 Columns: addr, size (to the next symbol: includes alignment padding),
 section (__text: in object order; __textcoal_nt: coalesced templates and
@@ -566,9 +566,9 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--jupiter", required=True,
                     help="the F.E.A.R. tree's Dev/Source (runtime/, libs/, sdk/)")
-    env = os.environ.get("NOLF2SRC_MAC")
+    env = os.environ.get("NOLF2SRC_MAC_DIR")
     ap.add_argument("--root", default=env, required=not env,
-                    help="the Mac release's directory (default: $NOLF2SRC_MAC)")
+                    help="the Mac release's directory (default: $NOLF2SRC_MAC_DIR)")
     ap.add_argument("--out", default="progress/engine")
     a = ap.parse_args()
     index, jfiles = jupiter_index(a.jupiter)
