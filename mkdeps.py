@@ -11,6 +11,8 @@ source and, recursively, of every header it names, resolved like MSVC --
           the project headers on INCLUDE (src/nolf2src/, or the directory
           MKDEPS_PROJECT_INCLUDE names)
   <name>  the /I directories, then the project headers on INCLUDE
+  /FI     a forced include (/FIname or /FI name): the compile's working
+          directory, then as "name" from the source file
 
 -- case-insensitively, as on Windows, with `\\` as a separator. The
 toolchains' own headers are never on the list (they do not change), and a
@@ -114,10 +116,12 @@ class Resolver:
         self.cache[path] = [st.st_size, st.st_mtime, inc]
         return inc
 
-    def deps(self, source, dirs, rc=None):
+    def deps(self, source, dirs, rc=None, forced=()):
         """What <source> includes; for a resource script, <rc> is the
-        working directory, and the files its resources name count too."""
-        out, todo = set(), [source]
+        working directory, and the files its resources name count too.
+        <forced> are the headers the compile includes before the source
+        (/FI), found already."""
+        out, todo = set(forced), [source] + list(forced)
         srcdir = os.path.dirname(source)
         while todo:
             f = todo.pop()
@@ -158,16 +162,28 @@ def main():
             real = r.find(cwd, source)
             if real is None:
                 continue        # generated: the Makefile names its inputs
-            words, dl = args.split(), []
+            words, dl, fl = args.split(), [], []
             for i, w in enumerate(words):
                 if w.upper() == "/I" and i + 1 < len(words):
                     dl.append(words[i + 1])
                 elif w.upper().startswith("/I") and len(w) > 2 and w[2] not in "fF":
                     dl.append(w[2:])
+                elif w.upper() == "/FI" and i + 1 < len(words):
+                    fl.append(words[i + 1].strip('"'))
+                elif w.upper().startswith("/FI") and len(w) > 3:
+                    fl.append(w[3:].strip('"'))
             dl = [r.find(cwd, d, isdir=True) if on_drive(d) is d else r.find(".", on_drive(d), isdir=True)
                   for d in dl]
+            dirs = [d for d in dl if d] + [PROJECT_INCLUDE]
+            forced = []
+            for name in fl:
+                for d in [cwd, os.path.dirname(real)] + dirs:
+                    hit = r.find(d, on_drive(name)) if on_drive(name) is name else r.find(".", on_drive(name))
+                    if hit:
+                        forced.append(hit)
+                        break
             isrc = real.lower().endswith(".rc")
-            hs = r.deps(real, [d for d in dl if d] + [PROJECT_INCLUDE], rc=os.path.normpath(cwd) if isrc else None)
+            hs = r.deps(real, dirs, rc=os.path.normpath(cwd) if isrc else None, forced=forced)
             if isrc:
                 # every file in the script's directory and in each /i one
                 hs = sorted(set(hs).union(
