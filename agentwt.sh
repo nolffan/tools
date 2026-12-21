@@ -19,6 +19,8 @@
 #                     reads
 #   ext/ffmpeg/       FFmpeg, which the modern build's Bink player is built
 #                     on (build/ext.sh; a submodule)
+#   ext/openmiles/    OpenMiles, the modern build's mss32.dll (build/ext.sh;
+#                     a submodule)
 #
 # so they are copied in as HARD LINKS (`cp -al`): no extra space, and unlike
 # a symbolic link a hard link resolves inside the build container, which
@@ -70,7 +72,7 @@ add)
         git -C "$dir/$t" checkout -q "$(git -C "$dir" ls-tree HEAD "$t" | awk '{print $3}')"
     fi
     # the submodules' contents and the reference images, hard-linked
-    for d in toolchains ext/toolchains out/reference out/retail isos ext/ffmpeg; do
+    for d in toolchains ext/toolchains out/reference out/retail isos ext/ffmpeg ext/openmiles; do
         [ -d "$REPO/$d" ] || continue
         mkdir -p "$dir/$d"
         for t in "$REPO/$d"/* "$REPO/$d"/.[!.]*; do
