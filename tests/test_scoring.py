@@ -447,14 +447,17 @@ if __name__ == "__main__":
 REL32 = 0x14
 
 
-def coff_funcs(funcs):
+def coff_funcs(funcs, packed=()):
     """A COFF object: one .text section that holds each function of
     `funcs`, [(name, code, [(offset, symbol, relocation type)])], at a
-    16-aligned offset (0xCC between them). A symbol a relocation names
+    16-aligned offset (0xCC between them). A function named in `packed`
+    starts directly after the function in front of it (an icl register
+    entry `X.` after its stack entry `X`). A symbol a relocation names
     that no function defines is an external."""
     text, at = bytearray(), {}
     for name, code, _r in funcs:
-        text += b"\xcc" * (-len(text) % 16)
+        if name not in packed:
+            text += b"\xcc" * (-len(text) % 16)
         at[name] = len(text)
         text += code
     names = [n for n, _c, _r in funcs]
@@ -526,9 +529,10 @@ class Rows(unittest.TestCase):
     """_rows_for_image end to end: a shipped image, our objects, our
     linked image and its map."""
 
-    def score(self, shipped, ours, objs):
+    def score(self, shipped, ours, objs, keys=None):
         """shipped, ours: Image. objs: {file name: coff bytes}. The map
-        lists what `ours` places, under the object that defines it."""
+        lists what `ours` places, under the object that defines it.
+        `keys`: more target keys (e.g. icl_stack_entries)."""
         t = Tmp()
         sp = t.write("ship.exe", pe(shipped.text, shipped.rdata))
         op = t.write("ours.exe", pe(ours.text, ours.rdata))
@@ -546,7 +550,7 @@ class Rows(unittest.TestCase):
             " 0002:%08x       %s %08x     x.obj\n" % (a - 0x402000, n, a)
             for n, a in sorted(ours.data_syms.items())).encode())
         tgt = dict(label="T.exe", kind="image", shipped=sp, built=op,
-                   stem="T", app=[(0x401000, 0x402000)])
+                   stem="T", app=[(0x401000, 0x402000)], **(keys or {}))
         progress.BY_LABEL["T.exe"] = tgt
         for d in (progress.PLACED_SYMS, progress.SMALL_SYMS):
             for k in [k for k in d if k[0] == "T.exe"]:
@@ -1284,3 +1288,162 @@ class TailJumpStarts(unittest.TestCase):
         text[0xc0:0xc5] = b"\xe8" + struct.pack("<i", 0x00 - 0xc5)
         s = self.starts(bytes(text))
         self.assertNotIn(b + 0x30, s)
+
+
+# icl stack entries: `mov eax,[esp+4]; mov ecx,[esp+8]` (8 bytes) and
+# `fld dword [esp+4]` (4 bytes)
+STUB8 = bytes.fromhex("8b4424048b4c2408")
+STUB4 = bytes.fromhex("d9442404")
+
+
+class StackEntries(unittest.TestCase):
+    """A target's `icl_stack_entries`: icl's stack entry `X` and register
+    entry `X.` are one function (_join_stack_entries, _enum_with_sizes).
+    Without the key, nothing of it runs."""
+
+    F, FB = "?f@@YAXXZ", "?f.@@YAXXZ"
+    G, GB = "?g@@YAXXZ", "?g.@@YAXXZ"
+
+    def obj(self):
+        # f.'s body: a DIR32 to an external and a call to itself (a
+        # self-reference)
+        fb = bytearray(body(5, 40))
+        fb[0:5] = b"\xb8\0\0\0\0"                         # mov eax, _ext
+        fb[5:10] = b"\xe8\0\0\0\0"                         # call f.
+        gb = body(6, 40)
+        return fb, gb, coff_funcs(
+            [(self.F, STUB8, []), (self.FB, bytes(fb),
+                                   [(1, "_ext", DIR32), (6, self.FB, 0x14)]),
+             (self.G, STUB4, []), (self.GB, gb, [])],
+            packed={self.FB, self.GB})
+
+    def load(self, on):
+        t = Tmp()
+        _fb, _gb, data = self.obj()
+        o = t.write("s.obj", data)
+        return progress._load_objs([o], True, None, on)
+
+    def test_is_stack_entry(self):
+        self.assertTrue(progress._is_stack_entry(STUB8, ()))
+        self.assertTrue(progress._is_stack_entry(STUB4, ()))
+        self.assertTrue(progress._is_stack_entry(
+            bytes.fromhex("8b7c24048b7424088b542410"), ()))
+        self.assertFalse(progress._is_stack_entry(b"", ()))
+        self.assertFalse(progress._is_stack_entry(STUB8, {1}))
+        self.assertFalse(progress._is_stack_entry(STUB8[:6], ()))
+        # mov eax,[ebp+4]: not esp
+        self.assertFalse(progress._is_stack_entry(
+            bytes.fromhex("8b450490"), ()))
+        # a ret after the loads: not only a stack entry
+        self.assertFalse(progress._is_stack_entry(STUB4 + b"\xc3\x90\x90\x90",
+                                                  ()))
+
+    def test_join_with_the_key(self):
+        fb, gb, _d = self.obj()
+        funcs, _u, _l, kinds = self.load(True)
+        f, g = "s.obj:" + self.F, "s.obj:" + self.G
+        self.assertNotIn("s.obj:" + self.FB, funcs)
+        self.assertNotIn("s.obj:" + self.GB, funcs)
+        code, mask = funcs[f]
+        self.assertEqual(bytes(code), STUB8 + bytes(fb))
+        self.assertTrue({9, 10, 11, 12, 14, 15, 16, 17} <= set(mask))
+        self.assertFalse(set(mask) & set(range(8)))
+        # the self-reference moves by the stub's length
+        self.assertEqual(sorted(mask.selfrefs), [14])
+        self.assertEqual(mask.selfrefs[14][1], 8)
+        self.assertEqual(sorted(kinds[f]), [9, 14])
+        self.assertEqual(sorted(progress.RELOC_TARGETS[f]), [9, 14])
+        self.assertEqual(bytes(funcs[g][0]), STUB4 + bytes(gb))
+
+    def test_no_join_without_the_key(self):
+        from exematch import parse_obj_masked
+        _fb, _gb, data = self.obj()
+        want = parse_obj_masked(data)
+        funcs, _u, _l, _k = self.load(False)
+        self.assertEqual(sorted(funcs), sorted("s.obj:" + k for k in want))
+        for k, (code, mask) in want.items():
+            c2, m2 = funcs["s.obj:" + k]
+            self.assertEqual((bytes(c2), set(m2), m2.selfrefs),
+                             (bytes(code), set(mask), mask.selfrefs))
+        self.assertEqual(bytes(funcs["s.obj:" + self.F][0]), STUB8)
+
+    def images(self):
+        """The shipped image and our link: f at 0x40 (nothing calls the
+        stack entry: only f. at 0x48 is called), g at 0xc0 (both g and g.
+        at 0xc4 are called)."""
+        fb, gb, data = self.obj()
+        fb = bytes(fb)
+        # _a fills 0x00-0x3f and ends in a tail jump to _b: no ret and no
+        # padding in front of f's stack entry, so only its bytes show the
+        # start
+        a, b = body(1, 64)[:59] + b"\xe9" + struct.pack("<i", 0x80 - 0x40), \
+            body(2)
+        root, _c = Rows.caller(["_a", self.FB, self.G, self.GB, "_b"])
+        calls = [(1 + 5 * i, n) for i, n in
+                 enumerate(["_a", self.FB, self.G, self.GB, "_b"])]
+        fb_img = bytearray(fb)
+        fb_img[1:5] = struct.pack("<I", 0x401200)            # _ext
+        fb_img[6:10] = struct.pack("<i", -10)
+        lay = [(0x000, "_a", a, []), (0x040, self.F, STUB8, []),
+               (0x048, self.FB, bytes(fb_img), []), (0x080, "_b", b, []),
+               (0x0c0, self.G, STUB4, []), (0x0c4, self.GB, gb, []),
+               (0x140, "_root", root, calls)]
+        shipped, ours = Image(lay), Image(lay)
+        objs = {"s.obj": data,
+                "x.obj": coff_funcs([("_a", a, []), ("_b", b, []),
+                                     ("_root", root,
+                                      [(o, n, 0x14) for o, n in calls])])}
+        return shipped, ours, objs
+
+    def enum(self, keys):
+        shipped, _o, _objs = self.images()
+        p = Tmp().write("e.exe", pe(shipped.text, shipped.rdata))
+        progress.BY_LABEL["E.exe"] = dict(label="E.exe", stem="E", **keys)
+        return set(progress._enum_with_sizes(p, "E.exe")[1])
+
+    def test_starts_with_the_key(self):
+        b = Image.BASE
+        s = self.enum(dict(icl_stack_entries=True))
+        # f: found from its bytes; f. and g.: no starts of their own
+        self.assertTrue({b + 0x40, b + 0xc0} <= s)
+        self.assertFalse({b + 0x48, b + 0xc4} & s)
+
+    def test_starts_without_the_key(self):
+        def never(*_a):
+            raise AssertionError("icl_stack_entries code ran without the key")
+        saved = progress._is_stack_entry
+        progress._is_stack_entry = never
+        try:
+            s = self.enum({})
+        finally:
+            progress._is_stack_entry = saved
+        b = Image.BASE
+        self.assertNotIn(b + 0x40, s)
+        self.assertTrue({b + 0x48, b + 0xc0, b + 0xc4} <= s)
+
+    def test_rows_with_the_key(self):
+        shipped, ours, objs = self.images()
+        r = Rows()
+        status, _near, ident, _rows = r.score(
+            shipped, ours, objs, dict(icl_stack_entries=True))
+        b = Image.BASE
+        self.assertEqual(ident.get(b + 0x40), self.F)
+        self.assertEqual(ident.get(b + 0x0c0), self.G)
+        self.assertNotIn(b + 0x48, status)
+        self.assertNotIn(b + 0xc4, status)
+
+    def test_rows_without_the_key_run_no_new_code(self):
+        shipped, ours, objs = self.images()
+
+        def never(*_a):
+            raise AssertionError("icl_stack_entries code ran without the key")
+        saved = progress._join_stack_entries, progress._is_stack_entry
+        progress._join_stack_entries = progress._is_stack_entry = never
+        try:
+            status, _near, _ident, _rows = Rows().score(shipped, ours, objs)
+        finally:
+            progress._join_stack_entries, progress._is_stack_entry = saved
+        b = Image.BASE
+        # the register entries are rows of their own, as before
+        self.assertIn(b + 0x48, status)
+        self.assertIn(b + 0xc4, status)

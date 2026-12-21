@@ -461,6 +461,35 @@ def _enum_with_sizes(path, label):
     extra = set(_extent_splits().get(label, ())) | _REMAINDER_STARTS.get(label, set())
     if extra:
         starts = sorted(set(starts) | set(extra))
+    # icl's stack entries (a target's `icl_stack_entries`): a start X whose
+    # bytes are only `mov r32,[esp+d8]` / `fld dword [esp+d8]` up to the
+    # next start X+k falls into X+k, its register entry (which its file's
+    # callers call, so the enumeration finds it). They are one function, as
+    # _join_stack_entries makes ours: X+k is no start of its own.
+    # Where only the register entry is a start (nothing calls the stack
+    # entry by its address: the enumeration finds only X+k), the stack
+    # entry is found from the bytes: icl starts each function on 16 bytes,
+    # so X is the 16-byte boundary k bytes below the register entry.
+    if BY_LABEL.get(label, {}).get("icl_stack_entries"):
+        joined, added = set(), set()
+        have = set(starts)
+        for a in starts:
+            if a % 16 == 0:
+                continue
+            k = a % 16
+            o = a - k - img.tlo
+            if a - k not in have and \
+                    _is_stack_entry(bytes(img.text[o:o + k]), ()):
+                added.add(a - k)
+        starts = sorted(have | added)
+        for i, a in enumerate(starts[:-1]):
+            nxt = starts[i + 1]
+            o = a - img.tlo
+            if 0 < nxt - a <= 16 and \
+                    _is_stack_entry(bytes(img.text[o:o + nxt - a]), ()):
+                joined.add(nxt)
+        if joined:
+            starts = [a for a in starts if a not in joined]
     # Rows PROVEN not to be code come out of the enumeration entirely -- see
     # _phantom_index. Sizes are computed from the ORIGINAL start list so that
     # dropping a phantom does not silently grow its neighbour's extent --
@@ -670,9 +699,62 @@ def _own_addr(tgt, n, funcs=None):
     return a
 
 
-def _load_objs(objs, icl=False, graphs=None):
+def _is_stack_entry(code, mask):
+    """True when `code` is only an icl stack entry: one `mov r32,[esp+d8]`
+    (8b 44/4c/54/5c/6c/74/7c 24 d8) or `fld dword [esp+d8]` (d9 44 24 d8)
+    for each register argument, and nothing else (no ret, no jmp: it falls
+    through into the code after it)."""
+    if not code or len(code) % 4 or mask:
+        return False
+    for i in range(0, len(code), 4):
+        b = code[i:i + 4]
+        if not ((b[0] == 0x8B and b[2] == 0x24 and (b[1] & 0xC7) == 0x44) or
+                (b[0] == 0xD9 and b[1] == 0x44 and b[2] == 0x24)):
+            return False
+    return True
+
+
+def _join_stack_entries(parsed, kinds, targets):
+    """icl's /Qip register entry (icl 2.4 and 3.0): a function X that gets a
+    register entry starts with a stack entry, which loads the stack
+    arguments into registers and falls into the register entry. The
+    object names the two `X` and `X.` (a local symbol: `?f@@...` and
+    `?f.@@...`, `?m@C@@...` and `?m.@C@@...`), one directly after the
+    other in one section, so parse_obj_masked returns them as two
+    functions. The stack entry alone (4 to 12 bytes) is the same in every
+    function with the same register arguments: it matched in front of a
+    body that is near (and at the stub of another function), and the row
+    was identical. Join them: X is the stack entry and the body, as the
+    shipped function is; `X.` is no function of its own. Callers of `X.`
+    elsewhere are relocations (masked); a self-reference of the body is
+    moved by the length of the stub. In place, on parse_obj_masked's
+    output and its kinds/targets dicts."""
+    for k in list(parsed):
+        m = re.match(r"(\?[^@.]+)(@.*)$", k)
+        if not m:
+            continue
+        body = m.group(1) + "." + m.group(2)
+        if body not in parsed:
+            continue
+        code, mask = parsed[k]
+        if not _is_stack_entry(bytes(code), mask):
+            continue
+        bcode, bmask = parsed.pop(body)
+        n = len(code)
+        parsed[k] = (bytes(code) + bytes(bcode), Mask(
+            (i + n for i in bmask),
+            {o + n: (absolute, place + n)
+             for o, (absolute, place) in bmask.selfrefs.items()}))
+        for d in (kinds, targets):
+            if body in d:
+                d[k] = {o + n: v for o, v in d.pop(body).items()}
+
+
+def _load_objs(objs, icl=False, graphs=None, stack_entries=False):
     """Our functions: {module:symbol: (code, mask)}, the ones from a library
     scored on its own (LIBS), and, for icl, each padded function's bare body.
+    `stack_entries` (a target's `icl_stack_entries`): join each icl stack
+    entry and its register entry into one function (_join_stack_entries).
 
     Key by module as well as symbol: compiler-generated names are numbered
     per object, so `_$E192` exists in more than one of ours and a bare-symbol
@@ -689,7 +771,10 @@ def _load_objs(objs, icl=False, graphs=None):
             if g:
                 graphs[mod] = g
         rk, rt = {}, {}
-        for k, v in parse_obj_masked(data, rk, rt).items():
+        parsed = parse_obj_masked(data, rk, rt)
+        if stack_entries:
+            _join_stack_entries(parsed, rk, rt)
+        for k, v in parsed.items():
             # instantiation drivers exist only to make VC6 emit template
             # COMDATs; they are ours, not Monolith's, and must neither score
             # nor pair
@@ -3640,7 +3725,8 @@ def _rows_for_image(tgt, objs, mapfile, linked_path):
     img, starts, sizes = _enum_with_sizes(p, label)
 
     graphs = {}
-    funcs, unpadded, from_lib, rkinds = _load_objs(objs, icl, graphs)
+    funcs, unpadded, from_lib, rkinds = _load_objs(
+        objs, icl, graphs, bool(tgt.get("icl_stack_entries")))
 
     # A scoring driver (DRIVER_OBJS) exists in no shipped image: the inline
     # and template functions it makes the compiler emit are real candidates,

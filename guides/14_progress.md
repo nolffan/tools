@@ -1142,6 +1142,21 @@ For each target, these keys decide the denominator and the evidence:
 * `linked_oracle`, `discarded` and `no_reach`: see above.
 * `purecall`: the address of the CRT's `_purecall`, where no import thunk
   shows it ([07](07_vtables.md)).
+* `icl`: Intel C/C++ made the image. The scorer removes icl's multi-byte
+  nop padding and finds the /Qip register entries `X$` and `X$$1`.
+* `icl_stack_entries` (only with `icl`; Shogo's d3d.ren and soft.ren, icl
+  2.4 and 3.0): icl gives a function with a /Qip register entry a stack
+  entry. The stack entry is one `mov r32,[esp+d8]` or `fld dword [esp+d8]`
+  for each register argument (4 to 12 bytes), and it falls into the
+  register entry. The object names the two `X` and `X.`. With this key,
+  the scorer joins them into one function `X` (`_join_stack_entries`).
+  In the shipped image, a start X+k that is not on 16 bytes, with a stack
+  entry in the k bytes below it, gives the start X. A start that has only
+  a stack entry in front of it is not a start of its own
+  (`_enum_with_sizes`). Without the key, the scorer does none of this, and
+  the stack entry and the register entry are two rows. The stack entry
+  alone is the same in many functions, so it can match at the wrong
+  function and make a false identical row.
 
 The rows of the README table come from `TARGETS`. `ratchet.py` itself keeps
 only the markers of the table (`BEGIN`, `END`) and the default file
