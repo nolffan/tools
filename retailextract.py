@@ -40,7 +40,10 @@ build/package.sh packages: the game rewrites both). A movie or an archive
 that holds no binary is hard-linked rather than copied when it can be (the
 same filesystem): it is the retail file unchanged, and four game
 directories would otherwise take 7 GB. Nothing writes to it; were it
-changed, build/retail.sh's check of the retail game would say so. No file is
+changed, build/retail.sh's check of the retail game would say so. A data
+file that the game can write again (REWRITTEN: .ini and .cfg, for example
+the iMusic.ini that the Interactive Music Architecture writes) is a copy of
+each game directory's own, never a link. No file is
 copied that is a Windows executable image (recognised by its "MZ" header,
 not its name). Two archives carry the retail game DLLs -- GAMEDLL.REZ the
 1.0 ones and Update_v1x3.rez the 1.3 ones (CSHELL.dll, OBJECT.lto,
@@ -125,6 +128,11 @@ REZ = ["Engine.REZ", "GAME.REZ", "GAME2.REZ", "GAMEDLL.REZ", "SOUND.REZ", "Updat
 # (<name>.retail), which build/all.sh starts a new game directory from and
 # build/package.sh packages.
 DATA_DIRS = ["Movies"]
+# Data files that the game can write again at run time: each game directory
+# has its own copy, never a hard link to the retail file (through a link,
+# the write would change the retail game). The Interactive Music
+# Architecture writes the iMusic.ini of the music it plays.
+REWRITTEN = (".ini", ".cfg")
 RETAIL_COPIES = [("autoexec.cfg", "autoexec.cfg.retail"), ("Profiles/Default.prf", "Default.prf.retail")]
 
 # THIRD-PARTY RUNTIME: Bink, which the engine loads for the movies, and the
@@ -237,6 +245,14 @@ class Retail:
         if not dest.exists() or dest.stat().st_size != self.size(p):
             self.copy(p, dest)
 
+    def copy_own(self, p, dest):
+        """A copy of the game directory's own: never the retail file
+        itself. A hard link to it (an earlier build's) becomes a copy."""
+        if dest.exists() and dest.stat().st_size == self.size(p) \
+                and not os.path.samefile(self.root / p, dest):
+            return
+        self.copy(p, dest)
+
     def link_if_changed(self, p, dest):
         """The retail file itself in the game directory, hard-linked, or
         copied where it cannot be (another filesystem)."""
@@ -307,7 +323,10 @@ def cmd_resources(retaildir, gamedir):
             continue
         if r.head(p) == b"MZ":
             sys.exit(f"retailextract: {r.name}:{p} is a binary")
-        r.link_if_changed(p, gamedir / p)
+        if p.lower().endswith(REWRITTEN):
+            r.copy_own(p, gamedir / p)
+        else:
+            r.link_if_changed(p, gamedir / p)
         man.add(p, f"data {r.name}:{p}")
     for name, copy in RETAIL_COPIES:
         p = r.find(name)
