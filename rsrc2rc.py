@@ -9,7 +9,15 @@ beside it. Check the round trip with rsrcdiff.py: the aim is every
 resource byte-identical.
 
 Usage: rsrc2rc.py <image> <out.rc> [--resource-h=<resource.h>] [--res-dir=res]
-                  [--name=<stem for the binary files>]
+                  [--name=<stem for the binary files>] [--order=image]
+
+--order=image writes the resources in the order of their data in the
+image, not grouped by type. The linker (cvtres) puts the data in the
+order of the .res, and rc.exe writes the .res in the order of the script
+(string tables last). Thus this order gives the data offsets of the image,
+and with them a .rsrc section that is byte-identical. An icon or cursor
+group goes at the position of its first image. rc.exe numbers the images
+of the groups in script order, so the image ids then agree too.
 
 --resource-h reads `#define NAME value` lines and uses the names for
 resource and control ids (an id the header doesn't name stays a number).
@@ -478,21 +486,32 @@ def main():
     resdir = opt.get("res-dir", "res")
     stem = opt.get("name", os.path.splitext(os.path.basename(out))[0])
     absres = os.path.join(os.path.dirname(os.path.abspath(out)), resdir)
-    raw = rsrcdiff.resources(image)
+    rvas = {}
+    raw = rsrcdiff.resources(image, rvas)
     langs = sorted({k[2] for k in raw})
     if len(langs) != 1:
         sys.exit("rsrc2rc.py: resources in %d languages: one .rc each isn't done" % len(langs))
     lang = langs[0]
     res = {(k[0], k[1]): v for k, v in raw.items()}
+    rva = {(k[0], k[1]): v for k, v in rvas.items()}
+    by_image = opt.get("order") == "image"
     S = {}
+    pos = [0]
 
     def sect(t, s):
-        S.setdefault(t, []).append(s)
+        S.setdefault(t, []).append((pos[0], s))
 
     nbin = {}
     for (typ, nm), data in sorted(res.items(), key=lambda kv: (str(kv[0][0]), str(kv[0][1]))):
         if typ in (1, 3):
             continue   # written with their groups
+        pos[0] = rva[(typ, nm)]
+        if typ in (14, 12):   # at its first image
+            n = struct.unpack_from("<H", data, 4)[0]
+            kind = 3 if typ == 14 else 1
+            for i in range(n):
+                iid = struct.unpack_from("<H", data, 6 + 14 * i + 12)[0]
+                pos[0] = min(pos[0], rva.get((kind, iid), pos[0]))
         if typ == 5:
             sect("Dialog", dialog(nm, data, ids))
         elif typ == 6:
@@ -545,12 +564,18 @@ def main():
     L += ["", '#define APSTUDIO_READONLY_SYMBOLS', '#include "afxres.h"', '#undef APSTUDIO_READONLY_SYMBOLS', "",
           "#if !defined(AFX_RESOURCE_DLL) || defined(AFX_TARG_ENU)",
           "#ifdef _WIN32", "LANGUAGE %s, %s" % (ln, sl), "#pragma code_page(%d)" % cp, "#endif //_WIN32", ""]
-    for t in ("Icon", "Cursor", "Bitmap", "Menu", "Dialog", "Accelerator", "Version", "String Table"):
-        for s in S.pop(t, []):
+    if by_image:
+        # string tables last, as rc.exe writes them
+        strs = S.pop("String Table", [])
+        for _p, s in sorted((e for ss in S.values() for e in ss), key=lambda e: e[0]) + strs:
             L += [s, ""]
-    for t, ss in S.items():
-        for s in ss:
-            L += [s, ""]
+    else:
+        for t in ("Icon", "Cursor", "Bitmap", "Menu", "Dialog", "Accelerator", "Version", "String Table"):
+            for _p, s in S.pop(t, []):
+                L += [s, ""]
+        for t, ss in S.items():
+            for _p, s in ss:
+                L += [s, ""]
     L += ["#endif", ""]
     open(out, "w", newline="\r\n", encoding="cp1252").write("\n".join(L))
 

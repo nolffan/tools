@@ -172,7 +172,7 @@ SDK first), with their own Wine prefix (`out/tools-wine`).
 | `sdkvtab.py` | The virtual-function order of an SDK interface, read off its header in `src/Engine/sdk/inc` (`--inc=` for another tree, such as the Jupiter one). |
 | `msvcdemangle.py` | A conservative MSVC (VC6) demangler. |
 | `richhdr.py` | Decodes the "Rich" header: which compiler and linker builds produced an image. The source of `progress/COMPILERS.md`. |
-| `rsrc2rc.py` | Decompiles the resources of a PE image (dialogs, string tables, version info, menus, accelerators, icons, cursors, bitmaps) into an `.rc` that compiles back to the same payloads. Writes the binary resources next to it. `--resource-h` gives names to the ids. Use `rsrcdiff.py` to prove the round trip. `rsrc2rc.py <image> <out.rc>`. |
+| `rsrc2rc.py` | Decompiles the resources of a PE image (dialogs, string tables, version info, menus, accelerators, icons, cursors, bitmaps) into an `.rc` that compiles back to the same payloads. Writes the binary resources next to it. `--resource-h` gives names to the ids. `--order=image` writes the resources in the order of their data in the image: the `.rsrc` section is then byte-identical, not only the payloads. Use `rsrcdiff.py` to prove the round trip. `rsrc2rc.py <image> <out.rc>`. |
 | `compid.py` | The compiler build of each object in a COFF object or `.lib` (`@comp.id`). |
 | `asmweb.py` | Renders a target's whole `app` region as one scrollable web page (`out/asmweb-<stem>.html`): every instruction, every function with its status and, where ours, its signature and object. `asmweb.py <target> [--stats]`. |
 | `ghidra/decomp.sh` | Batch-decompiles an image's app region with headless Ghidra. A reading aid, never source. |

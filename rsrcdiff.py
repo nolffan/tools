@@ -12,7 +12,9 @@ import struct
 import sys
 
 
-def resources(path):
+def resources(path, rvas=None):
+    """{(type, name, language): data}; with rvas (a dict), also fill
+    rvas[(type, name, language)] with the data's RVA."""
     d = open(path, "rb").read()
     pe = struct.unpack_from("<I", d, 0x3C)[0]
     nsec = struct.unpack_from("<H", d, pe + 6)[0]
@@ -46,6 +48,8 @@ def resources(path):
                 walk(data & 0x7FFFFFFF, path_ + (nm,))
             else:
                 drva, dsz, _cp = struct.unpack_from("<III", d, rp + (data & 0x7FFFFFFF))
+                if rvas is not None:
+                    rvas[path_ + (nm,)] = drva
                 out[path_ + (nm,)] = d[rp + (drva - va) : rp + (drva - va) + dsz]
 
     walk(0, ())
