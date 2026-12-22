@@ -949,7 +949,8 @@ After the data check, `build/progress.sh` runs two more gates:
 2. `vtabcheck.py --targets` checks the vtables and the call wiring against
    `progress/vtab-known.txt` ([07](07_vtables.md)).
 
-If one of the two gates fails, `make progress` fails.
+If one of the two gates fails, `make progress` fails. A project that
+opts in also runs `datatabcheck.py` (see "The data-table check").
 
 ### False variables the scorer cannot see
 
@@ -986,6 +987,99 @@ does not show:
 
 Use these tools when an image with many identical functions does not
 operate as retail does.
+
+## The data-table check
+
+`progress.py` masks each relocated operand, and `datacheck.py` reads only
+text. Thus a table of function pointers with one wrong entry is not
+visible to them: the code that reads the table is identical, whatever
+the table holds. Shogo's data audit (2026-12-22) found these faults in
+identical code:
+
+* `g_ObjectTypeFns` had `wm_GetCenter` in entry 10. Retail has
+  `obj_NormalGetCenter`.
+* `g_ModelRefType.m_pNext` was NULL. Retail points it to
+  `g_ObjectMgrModelRefType`.
+* d3d.ren's `g_ObjectHandlers` had one entry more than retail.
+* Pairs of functions that are identical with the relocations masked were
+  swapped in `pairs.csv`: `DosFileStream::Release` and
+  `RezFileStream::Release`; `ci_`, `si_` and `str_CompareStrings` and
+  their `...Upper` partners.
+
+`datatabcheck.py` finds each of these. It reads `out/progress/pairs.csv`,
+so run it after `progress.py`. For each target that opts in, it does
+these steps:
+
+1. **The pairs.** It checks each identical row by what its operands name
+   in the two linked images (`pairverify.py`):
+   * A callee: the shipped address of the pairing. If the callee has no
+     pairing (a C runtime function), the shipped body must be the body of
+     our callee, with the operands of that body checked two levels down.
+     Thus `_mbscmp` is not `_mbsicmp`.
+   * A datum: the shipped address that the identical functions vote for.
+     The tool places the statics that the map does not list from our
+     objects.
+   * A string: the same text. An import: the same name.
+   * The callers: an identical function whose shipped call goes to another
+     address of the look-alike group.
+
+   Functions of ours with the same masked bytes are a group. The tool
+   reports `SWAP` when another assignment of the group's shipped
+   addresses has no contradiction and the present one has some. It
+   reports `CONTRADICTED` when no assignment is clean. The later steps
+   use the corrected pairing.
+2. **The tables.** These are the data symbols of our objects in
+   initialised data that have relocations. The relocations of the object
+   tell which entries are pointers. The tool finds the retail address of
+   the table from the votes of the identical code. If there are no votes,
+   it uses the same address (a data section with the address and the size
+   of the retail one). Then it searches the retail data for the sequence
+   of the paired functions or strings of the table. Then it follows the
+   pointers from tables that it already found. It compares each pointer
+   through the pairing, and each other byte raw. It reports a table that
+   goes past the next retail object (`LONG`). It also reports a table
+   whose retail bytes continue with more entries of pointers (`SHORT`). A
+   NULL entry of fewer than 8 bytes is not different from alignment
+   padding, so the tool does not report it.
+3. **The immediates.** These are the function addresses that identical
+   code stores (`mov [g_Handlers+8], offset fn`).
+
+The tool holds each problem to `progress/datatab-known.txt`
+(`<target><TAB><table, imm:<function>+0x<offset> or pair:<function>><TAB><reason>`),
+as `vtabcheck.py` holds problems to its list. A problem that is not in
+the list fails the check. `update` drops the entries that no longer
+differ. `selftest <target>` writes a wrong function into one entry of a
+checked table in a copy of our image. The check must find it. `show
+<target> --image=<copy>` checks another image of ours with the same map.
+
+The check is off until a project opts in:
+
+```python
+# progress/targets.py
+DATATAB = True          # every image target (a target's datatab=False leaves it out)
+PAIR_SWAPS = True       # progress.py: put swapped look-alikes right
+```
+
+and `build/progress.sh` runs it after `vtabcheck.py`:
+
+```sh
+python3 ext/tools/datatabcheck.py "$mode" $H || rc=1          # check|update
+python3 ext/tools/datatabcheck.py ci || rc=1                  # in the ci branch
+```
+
+`PAIR_SWAPS` (or a target's `pair_swaps`) is a separate key because it
+changes `progress.py`'s output. The count does not change (each moved row
+stays identical, at the same address), but the names in `pairs.csv` and
+in `progress/hashes/identical.tsv` move. Thus record a baseline again
+(`make progress-update`) when you set it. Without the key,
+`datatabcheck.py` reports the swaps that it finds as `SWAP` problems.
+
+To take the check up, record the problems of the first run with their
+reason, and then remove them one by one:
+
+```sh
+python3 ext/tools/datatabcheck.py baseline "UNREVIEWED, recorded when the check was taken up (<date>)"
+```
 
 ## The data check
 
@@ -1128,6 +1222,9 @@ at module level are:
 * `README`: the file that holds the progress table, for example
   `progress/README.md` (tools baf6354). If the key is not there,
   `ratchet.py` uses the `README.md` of the project.
+* `DATATAB` and `PAIR_SWAPS` (both off if not there): run
+  `datatabcheck.py` for every image target, and let `progress.py` put
+  swapped look-alikes right (see "The data-table check").
 
 For each target, these keys decide the denominator and the evidence:
 
@@ -1157,6 +1254,8 @@ For each target, these keys decide the denominator and the evidence:
   the stack entry and the register entry are two rows. The stack entry
   alone is the same in many functions, so it can match at the wrong
   function and make a false identical row.
+* `datatab` and `pair_swaps`: the target's own value of `DATATAB` and
+  `PAIR_SWAPS` (True or False), where it is not the module's.
 
 The rows of the README table come from `TARGETS`. `ratchet.py` itself keeps
 only the markers of the table (`BEGIN`, `END`) and the default file
