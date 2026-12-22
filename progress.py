@@ -2877,6 +2877,91 @@ def _verify_long_hits(tgt, label, matched, placed, funcs, from_lib, rkinds,
 
 
 # label -> {"checked", "contradicted", "unproven", "equivalent"}: what
+PAIR_SWAPPED = []      # (label, symbol, from, to), for the report
+
+
+def pair_swaps_on(tgt):
+    """The target's `pair_swaps` key, else PAIR_SWAPS in targets.py (off by
+    default: it moves names between identical rows, which the recorded
+    hashes name)."""
+    if "pair_swaps" in tgt:
+        return bool(tgt["pair_swaps"])
+    return bool(getattr(cfg, "PAIR_SWAPS", False))
+
+
+def _verify_pair_swaps(tgt, label, matched, funcs, from_lib, rkinds, objs,
+                       mapfile, pe, text, tva):
+    """LOOK-ALIKES CHECKED BY WHAT THEY NAME, IN A CHAIN (a target's
+    `pair_swaps`; tools/pairverify.py). Two functions of ours with the same
+    masked bytes take each other's shipped address when nothing proves
+    either placement: Shogo's ci_CompareStrings and ci_CompareStringsUpper
+    each call one of str_CompareStrings and str_CompareStringsUpper, which
+    are look-alikes too, and those call _mbscmp and _mbsicmp, C runtime
+    functions that nothing here places. _verify_shape_hits and
+    _verify_long_hits keep name order where no operand maps, so the whole
+    chain stayed the wrong way round (and DosFileStream::Release and
+    RezFileStream::Release, whose banks are statics that the map does not
+    list).
+
+    Here every identical row's operands are judged in both linked images
+    (pairverify.Judge): a callee through the placements, or by its body
+    (the same bytes, with what its own operands name checked two levels
+    down: _mbscmp is not _mbsicmp); a datum through the votes of the
+    identical rows (statics placed from our objects); an import by name;
+    a string by text. The callers' evidence counts too: an identical row
+    whose shipped call names another of the group's addresses. A group of
+    look-alikes is reassigned within its own addresses only when the new
+    assignment has no contradiction and the present one has one; the
+    rows stay identical (the same bytes at the same addresses), and only
+    the names move. Repeats until nothing moves, so that a corrected callee
+    corrects its callers."""
+    import shutil
+    import pairverify as pv
+    PAIR_SWAPPED[:] = [r for r in PAIR_SWAPPED if r[0] != label]
+    our_img = built_image(tgt)
+    layout = _our_layout(mapfile) if mapfile else None
+    if not our_img or not layout:
+        return
+    ope = Pe(os.path.join(REPO, our_img))
+    ours_at = _ours_at(funcs, from_lib, layout, ope)
+    ours = pv.Image(os.path.join(REPO, our_img))
+    ship = pv.Image(pe.path, text_override=(tva, text))
+    omap = pv.Map(os.path.join(REPO, mapfile))
+    tmp = tempfile.mkdtemp(prefix="pairswaps-")
+    try:
+        coffs = pv.load_objs([os.path.join(REPO, o) for o in objs], tmp)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    extent = pv.data_layout(coffs, omap)
+    fpair, ident = {}, []
+    for (lb, sa), n in sorted(PLACED_SYMS.items()):
+        if lb != label or sa not in matched or n not in ours_at or n not in funcs:
+            continue
+        oa = ours_at[n]
+        fpair.setdefault(oa, set()).add(sa)
+        code, mask = funcs[n][0], funcs[n][1]
+        rl = sorted((o, k) for o, k in rkinds.get(n, {}).items()
+                    if o + 4 <= len(code) and k in (0x14, 0x06, 0x07))
+        ident.append([n, None, oa, sa, rl, pv.masked(code, mask)])
+    for r in NEAR_PAIRS:
+        if r[0] == label and r[3] in ours_at:
+            fpair.setdefault(ours_at[r[3]], set()).add(r[1])
+    import collections as _c
+    fpair = _c.defaultdict(set, fpair)
+    J = pv.Judge(ours, ship, omap, fpair, extent)
+    moved, _contra = pv.check_pairs(J, ident, fpair)
+    for n, _oa, old, new in moved:
+        PLACED_SYMS[(label, new)] = n
+        matched[new] = len(funcs[n][0])
+        PAIR_SWAPPED.append((label, n, old, new))
+    if moved:
+        print(f"  {label}: {len(moved)} look-alike placement(s) swapped by what "
+              f"they name (pair_swaps)", file=sys.stderr)
+        if os.environ.get("PROGRESS_SHAPE_LOG"):
+            for n, _oa, old, new in moved:
+                print("    swapped", n, hex(old), "->", hex(new), file=sys.stderr)
+
+
 # _verify_datarefs found, for the summary
 DATAREF_COUNTS = {}
 # (label, shipped address, ours, offset, verdict, our symbol+offset, our
@@ -5286,6 +5371,12 @@ def _rows_for_image(tgt, objs, mapfile, linked_path):
         # (and of what the join paired)
         starts = _merge_split_tails(tgt, label, text, tva, starts, sizes,
                                     matched, paired, small, funcs, icl)
+
+    # Look-alikes paired the wrong way round, put right by what they name
+    # (a target's `pair_swaps`, or PAIR_SWAPS in targets.py)
+    if mapfile and pair_swaps_on(tgt):
+        _verify_pair_swaps(tgt, label, matched, funcs, from_lib, rkinds, objs,
+                           mapfile, pe, text, tva)
 
     # Each operand of an identical row must name what the shipped operand
     # names (a function that reads the wrong global is byte-identical)
