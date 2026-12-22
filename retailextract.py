@@ -110,6 +110,7 @@ repository ignores it. A file already right is left untouched, so a
 rebuild sees no change. E.g. an engine's icon:
   art <retaildir> Lithtech.exe src/.../res lithtech.ico=icon:128
 """
+import filecmp
 import os
 import shutil
 import struct
@@ -241,22 +242,30 @@ class Retail:
         shutil.copyfile(self.root / p, tmp)
         tmp.replace(dest)
 
+    def same_bytes(self, p, dest):
+        """dest has the bytes of the retail file p. The size alone does
+        not tell: after a change of discs a file can keep its size and
+        change its bytes (Blood II's SOUND.REZ, Shogo's SHOGO.REZ)."""
+        return dest.exists() and dest.stat().st_size == self.size(p) \
+            and filecmp.cmp(self.root / p, dest, shallow=False)
+
     def copy_if_changed(self, p, dest):
-        if not dest.exists() or dest.stat().st_size != self.size(p):
+        if not self.same_bytes(p, dest):
             self.copy(p, dest)
 
     def copy_own(self, p, dest):
         """A copy of the game directory's own: never the retail file
         itself. A hard link to it (an earlier build's) becomes a copy."""
-        if dest.exists() and dest.stat().st_size == self.size(p) \
-                and not os.path.samefile(self.root / p, dest):
+        if dest.exists() and not os.path.samefile(self.root / p, dest) \
+                and self.same_bytes(p, dest):
             return
         self.copy(p, dest)
 
     def link_if_changed(self, p, dest):
         """The retail file itself in the game directory, hard-linked, or
         copied where it cannot be (another filesystem)."""
-        if dest.exists() and dest.stat().st_size == self.size(p):
+        if dest.exists() and (os.path.samefile(self.root / p, dest)
+                              or self.same_bytes(p, dest)):
             return
         dest.parent.mkdir(parents=True, exist_ok=True)
         tmp = dest.with_name(dest.name + ".part")
@@ -335,12 +344,28 @@ def cmd_resources(retaildir, gamedir):
     for name in REZ:
         p = r.find(name)
         dest = gamedir / p
-        if not dest.exists() or dest.stat().st_size != r.size(p):
+        # A copied rez (its retail binaries zeroed) differs from the retail
+        # file on purpose, so its bytes cannot be compared. A stamp of the
+        # retail file it came from (outside the game directory, so that no
+        # package takes it) tells when the disc changed: same size, other
+        # bytes. A linked rez is the retail file itself, or not.
+        copied = bool(rez_pe_entries(r.root / p))
+        st = (r.root / p).stat()
+        stamp = gamedir.parent / ".retail-src" / gamedir.name / p
+        want = f"{st.st_size} {st.st_mtime_ns} {st.st_ino}\n"
+        have = stamp.read_text() if stamp.exists() else None
+        if not dest.exists() or dest.stat().st_size != r.size(p) \
+                or (copied and have != want) \
+                or (not copied and not os.path.samefile(r.root / p, dest)
+                    and not r.same_bytes(p, dest)):
             print(f"== {r.name}:{p} -> {p}")
-            if rez_pe_entries(r.root / p):
+            if copied:
                 r.copy(p, dest)
             else:
                 r.link_if_changed(p, dest)
+        if copied and have != want:
+            stamp.parent.mkdir(parents=True, exist_ok=True)
+            stamp.write_text(want)
         for ename, _pos, sz in scrub_rez(dest):
             print(f"   {p}: retail binary {ename} ({sz} bytes) zeroed")
         man.add(p, f"data {r.name}:{p} (game binaries inside zeroed)")
