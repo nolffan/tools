@@ -101,6 +101,18 @@ ANON = re.compile(r"\?%[^@]*@|\?A0x[0-9a-f]+@")
 ANON_NUMBER = re.compile(r"(\?%[^@]*?)[0-9]+@")
 
 
+ICL = re.compile(r"__[0-9a-f]{6,}")
+
+
+def icl_helper(sym):
+    """An Intel C++ (icl) helper that the compiler names after a number,
+    `__1c64d78`: the number differs from one build of the same source to
+    the next (a compiler address), so a record names it by its place
+    among the helpers of its module instead: `__icl#<n>`, n counted from
+    0 in address order."""
+    return bool(ICL.fullmatch(sym))
+
+
 def anon_path(sym):
     """A VC6 anonymous-namespace symbol with only the namespace's number left
     out: `?%<source path>@`. The source path stays, so the copies that two
@@ -126,11 +138,15 @@ class Layout:
         self.by_anon = {}
         self.by_anon_sym = {}
         self.by_path_sym = {}
+        icl = {}
         for (mod, s), a in self.by_key.items():
+            if icl_helper(s):
+                icl.setdefault(mod, set()).add(a)
             self.by_sym.setdefault(s, set()).add(a)
             self.by_anon.setdefault((mod, anon(s)), set()).add(a)
             self.by_anon_sym.setdefault(anon(s), set()).add(a)
             self.by_path_sym.setdefault(anon_path(s), set()).add(a)
+        self.icl = {mod: sorted(v) for mod, v in icl.items()}
         self.starts = sorted({a for a in self.by_key.values()})
         self.at = {}
         for k, a in sorted(self.by_key.items()):
@@ -141,6 +157,17 @@ class Layout:
         """`module:symbol[+0x<n>]` for our address va: the symbol `prefer`
         (module:symbol) if the map has it there, else a symbol at va, else
         the nearest symbol before it."""
+        loc = self._locator(va, prefer)
+        if loc is None:
+            return None
+        m = re.match(r"(.*?):(.*?)(\+0x[0-9a-f]+)?$", loc)
+        mod, s, d = m.group(1), m.group(2), m.group(3) or ""
+        if icl_helper(s):
+            a = self.by_key[(mod, s)]
+            return "%s:__icl#%d%s" % (mod, self.icl[mod].index(a), d)
+        return loc
+
+    def _locator(self, va, prefer=None):
         if prefer and ":" in prefer:
             mod, s = prefer.split(":", 1)
             if self.by_key.get((mod.lower(), s)) == va:
@@ -164,7 +191,12 @@ class Layout:
             return int(loc[1:], 16)
         m = re.match(r"(.*?):(.*?)(?:\+0x([0-9a-f]+))?$", loc)
         mod, s, d = m.group(1), m.group(2), int(m.group(3) or "0", 16)
+        if s.startswith("__icl#"):
+            n, helpers = int(s[6:]), self.icl.get(mod, [])
+            return helpers[n] + d if n < len(helpers) else None
         a = self.by_key.get((mod, s))
+        if a is None and icl_helper(s) and len(self.icl.get(mod, ())) == 1:
+            a = self.icl[mod][0]                 # another build's number
         if a is None and len(self.by_anon.get((mod, anon(s)), ())) == 1:
             a = next(iter(self.by_anon[(mod, anon(s))]))   # another build's name
         if a is None and len(self.by_sym.get(s, ())) == 1:
