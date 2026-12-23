@@ -402,12 +402,20 @@ def enumerate_functions(img):
     #     padding only between functions, so a label inside a function is
     #     never there (a jump table after its function is reached by
     #     `jmp [reg*4+table]`, not by these two forms).
+    #     The code in front also ends with a tail `jmp rel32` of its own
+    #     (its target must be in the image): KISS dedicated.exe 0x4022f0
+    #     (GameSpy_Update, `mov ecx,imm32; jmp`), behind the tail jump of
+    #     GameSpy_Term at 0x4022e0.
     def after_padding(o):
         if (tlo + o) % 16 or o < 2 or text[o - 1] not in (0x90, 0xCC):
             return False
         p = o
         while p > 0 and text[p - 1] in (0x90, 0xCC):
             p -= 1
+        if p >= 5 and text[p - 5] == 0xE9:
+            u = p + struct.unpack_from("<i", text, p - 4)[0]
+            if 0 <= u < len(text):
+                return True
         return (p >= 1 and text[p - 1] == 0xC3) or \
             (p >= 3 and text[p - 3] == 0xC2 and text[p - 1] == 0 and
              text[p - 2] % 4 == 0)
