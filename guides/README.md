@@ -141,6 +141,21 @@ which compiler revision built which binary.
     of declarations in a translation unit selects the order of equal
     operands and stack slots. The symptom, the test with unused `extern`
     declarations, and what does not change it.
+24. **[24-vc5-codegen](24_vc5_codegen.md)** -- VC5 SP3: how the shape of
+    the source becomes code. Statement and store order, locals, exits,
+    the inline budget and wrappers, the register and frame model, the TU
+    counter (read it from a `$S` suffix; the cost of each construct),
+    function order and `.bss` order in the object.
+25. **[25-flag-fingerprints](25_flag_fingerprints.md)** -- the signs of
+    VC5's optimisation switches and of Intel C/C++ 2.4 and 3.0 in the
+    bytes: `/O1` against `/O2`, `/Oy-`, `/Ob`, `/G6`, no `/Og`, a
+    `#pragma optimize` file, Intel `-O1` against `-O2`, 2.4 against 3.0,
+    and the inputs that are not source.
+26. **[26-flag-ranking](26_flag_ranking.md)** -- ranking flag sets by
+    trial on the functions of one file (`tools/flagrank.py`).
+
+Guides 24 to 26 adapt parts of the documentation of blood2_recon (MIT
+licence, [`LICENSES/blood2_recon-MIT.txt`](../LICENSES/blood2_recon-MIT.txt)).
 
 ## Picking a target
 

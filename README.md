@@ -55,6 +55,9 @@ from there. Nothing in the build reads it, and nothing in it is ever run.
 
 The guides in `guides/` explain the method these tools serve, and
 `docs/engine/` the engine binaries in particular. Read them first.
+Guides 24 to 26 adapt parts of the documentation of blood2_recon
+(github.com/missingno7/blood2_recon), Copyright 2026 The blood2_recon
+contributors, under the MIT licence in `LICENSES/blood2_recon-MIT.txt`.
 
 ## The loop
 
@@ -208,6 +211,7 @@ match means identical up to addresses.
 | `layoutscan.py` | Finds nears whose every difference is a field displacement shifted by one constant: a struct layout error. `--image=<target>`. |
 | `nearscan.py` | Runs `fndiff` over a whole near list and classifies each. `nearscan.py <target>`. |
 | `permuter.py` | Tries many equivalent forms of one function's source (swapped statements, moved declarations, temporaries, commuted operands, other loop and `if` forms, casts) and keeps the form whose code is nearest to retail: for nears in register allocation, instruction order or stack layout. It compiles one object for each try, in build containers that mount the repository read-only, and writes a diff that you apply by hand. `permuter.py --repo <repo> --obj <obj> --symbol <mangled> --addr <0xVA> --image <target>`. See `guides/22_permuter.md`. |
+| `flagrank.py` | Ranks compiler flag sets for one object by trial: compiles it once for each set (the build's own command from `<obj>.cmd`, with its optimisation switches replaced), and counts the listed functions that each set makes identical with retail, their bytes and the sum of `permuter.py`'s scores. `flagrank.py --repo <repo> --obj <obj> --variants "=;/O1;/O2" --func <symbol>@<0xVA> ...`. See `guides/26_flag_ranking.md`. |
 | `o2gap.py` | Functions identical in `server.dll` (/O1) but not in `Lithtech.exe` (/O2): their source is proven, so what is missing is the shape /O2 sees. |
 | `callseq.py` | Does our function call what the shipped one calls, in order? `--count` gives a shipped range's call count. |
 | `census.py` | Compares the instruction census of a shipped function and ours. |
