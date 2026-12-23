@@ -2483,7 +2483,10 @@ is a symbol count, mod 64": a change can be weighed and paid for.)
 out of line were the LAST ones. The inline-budget bullet under "Levers that
 closed register allocation verdicts" says the EARLIEST sites are refused.
 Both are observations from real code. Until a case settles it, take the
-order as unknown and try both directions.
+order as unknown and try both directions. (VC5 SP3 settles it for its own
+budget: direct sites lose at the end, sites inside an expanded wrapper lose
+at the start. See [24-vc5-codegen](24_vc5_codegen.md), section 5. This is
+not yet tested with VC6.)
 
 ## The declaration count is a symbol count, mod 64
 

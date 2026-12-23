@@ -95,3 +95,7 @@ this guide for VC6 nears before you do the test above with VC6.
    retail translation unit had, which the released source does not
    have (a different header, or a different version of the file).
    Usually you cannot know which declarations these were.
+
+[24-vc5-codegen](24_vc5_codegen.md), section 7, gives the mechanism, the
+cost of each kind of declaration, and a faster measurement: the `$S`
+suffix of a local `static` is its front-end number.
