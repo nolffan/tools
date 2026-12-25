@@ -269,7 +269,10 @@ existing configs, add a one-time config upgrade with a version number.
 ### Restored online services
 
 If the master server of the game is gone, use a replacement. Example:
-OpenSpy replaces GameSpy. Make the server address a setting. Test
+333networks replaces GameSpy. Examine which protocol the replacement
+speaks: a game with a later protocol can need code, not only a new
+address. Make the server address a setting. A replacement can close too:
+read the saved name of a closed server as the default. Test
 against a local stub first, and then against the real service.
 
 ## 7. Recording
