@@ -19,6 +19,11 @@ the functions (name + byte size) and classifies our build of each as:
              SMALL ONES in _rows_for_image.)
   attempted  no match and no pairing, but there is evidence the address has
              been worked on (cited in src/, or recorded in progress/*.csv)
+  inlined    our source has the function, but our compiler expands every call
+             of it, so our image has no copy. progress/inlined.csv (image,
+             addr, size, ours) lists them: each one is proven by a
+             stand-alone copy that is equal to the shipped bytes. Counted in
+             the denominator, not as identical and not as unwritten
   todo       the shipped function has no counterpart in our build yet
   unplaced   (ours, not theirs) a function of ours that our own link puts in
              our image, but that no shipped function is placed for, even by
@@ -101,7 +106,7 @@ tools/ratchet.py compares those with the recorded baseline in progress/.
 
 Usage:
   progress.py [--nears[=target]]
-              [--todo|--attempted|--near|--small|--unplaced|--unreferenced|
+              [--todo|--attempted|--inlined|--near|--small|--unplaced|--unreferenced|
                --unlinked|--driver[=target]]
               [--refuted[=target]] [--hashes]
 
@@ -4390,6 +4395,23 @@ def _rows_for_image(tgt, objs, mapfile, linked_path):
     # link claims.
     unlinked_near = []
     long_paired = set()
+    # An address that a function of ours names (sub_<addr>, own_symbols,
+    # own_names) is that function's: a look-alike does not get it by content,
+    # and the function itself does not pair somewhere else. The destructors
+    # of the classes of one game are a few shapes (a vtable store, an EH
+    # frame, one or two calls), and an unrelated constructor took the
+    # address of one of them in the KISS object.lto: the deleting destructor
+    # that calls it was then "contradicted", and both were unwritten. What
+    # content does not place there, the join places by name, below.
+    named_at = {}
+    for n in near_todo:
+        if _shared(n) in found_syms or not _linked(n):
+            continue
+        a = _own_addr(tgt, n, funcs)
+        if a in start_set and a not in matched and a not in small and \
+                in_app(tgt, a):
+            named_at.setdefault(a, n)
+    named = set(named_at)
     for n in sorted(near_todo):
         code, mask = funcs[n]
         if _shared(n) in found_syms:
@@ -4402,9 +4424,13 @@ def _rows_for_image(tgt, objs, mapfile, linked_path):
             continue
         # (a long look-alike identical nowhere pairs at its own hits
         # first: those are its bytes)
+        own = _own_addr(tgt, n, funcs)
+        own = own if own in named and own not in paired else None
         best, best_ok, end = near_best(
-            n, code, mask, taken=long_left - set(all_hits.get(n, ()))
-            if n in long_nowhere else long_left)
+            n, code, mask, taken=(long_left - set(all_hits.get(n, ()))
+            if n in long_nowhere else long_left) | (named - {own}))
+        if own is not None and best != own:
+            continue            # the join's, by name
         if best is not None and best_ok:
             paired[best] = n
             NEAR_PAIRS.append((label, best, sizes.get(best, 0), n, end))
@@ -5539,6 +5565,7 @@ def _rows_for_image(tgt, objs, mapfile, linked_path):
             rows.append((label, n, len(code),
                          "unlinked" if ours_at else "unplaced"))
     touched = _touched_index(tgt)
+    inlined = _inlined_index(label)
     for a in sorted(set(starts) | set(matched)):
         size = matched.get(a, sizes.get(a, 0))
         if not size:
@@ -5580,7 +5607,10 @@ def _rows_for_image(tgt, objs, mapfile, linked_path):
             # SPLIT: "todo" now means nobody has looked at it. An address we
             # have evidence of working on -- written and unplaceable, decoded,
             # or recorded as not-work -- is "attempted" and counted apart.
+            # A row of inlined.csv counts only while its size is the
+            # enumerated one: a changed extent needs a new proof.
             rows.append((label, "sub_%x" % a, size,
+                         "inlined" if inlined.get(a) == size else
                          "attempted" if a in touched else "todo"))
         else:
             rows.append((label, "sub_%x" % a, size, "crt"))
@@ -5846,6 +5876,17 @@ def _cited_addrs(bases=None):
     return _CITED[bases]
 
 
+def _inlined_index(label):
+    """progress/inlined.csv: the address and the size of each function of
+    image `label` that our compiler expands in all its callers."""
+    try:
+        with open(DATA + "/inlined.csv") as f:
+            return {int(r["addr"], 16): int(r["size"])
+                    for r in csv.DictReader(f) if r["image"] == label}
+    except OSError:
+        return {}
+
+
 def _touched_index(tgt):
     label = tgt["label"]
     if label in _TOUCHED:
@@ -5918,7 +5959,7 @@ def score_target(tgt):
         if HASHES is not None:
             _hash_whole(tgt, ours, rows)
         rows = [(l, n, size, "identical" if st in ("near", "small", "todo",
-                                                    "attempted") else st)
+                                                    "attempted", "inlined") else st)
                 for l, n, size, st in rows]
     return rows, ours
 
@@ -5930,7 +5971,8 @@ def _hash_whole(tgt, ours, rows):
     label = tgt["label"]
     pe = Pe(os.path.join(REPO, tgt["shipped"]))
     for _l, n, size, st in rows:
-        if st in ("near", "small", "todo", "attempted") and n.startswith("sub_"):
+        if st in ("near", "small", "todo", "attempted", "inlined") and \
+                n.startswith("sub_"):
             a = int(n[4:], 16)
             o = pe.va2off(a)
             HASHES.setdefault(label, []).append(
@@ -6009,7 +6051,7 @@ def main():
     # worklist.
     want_cls = None
     for a in sys.argv[1:]:
-        for cls in ("todo", "attempted", "near", "small", "unplaced",
+        for cls in ("todo", "attempted", "inlined", "near", "small", "unplaced",
                     "unreferenced", "unlinked", "driver"):
             if a == "--" + cls or a.startswith("--" + cls + "="):
                 want_cls = cls
@@ -6080,7 +6122,7 @@ def main():
     # directory)
     def blank():
         return {"identical": 0, "near": 0, "todo": 0, "attempted": 0,
-                "small": 0, "crt": 0, "crt_bytes": 0,
+                "small": 0, "inlined": 0, "crt": 0, "crt_bytes": 0,
                 "middleware": 0, "middleware_bytes": 0,
                 "encrypted": 0, "encrypted_bytes": 0,
                 "unplaced": 0, "unplaced_bytes": 0,
@@ -6136,7 +6178,7 @@ def main():
     summary = {"libraries_scored": not LIBS or bool(libdir), "targets": targets}
     # the total: code, every binary (resources are data, and left out)
     tot = {"identical": 0, "near": 0, "todo": 0, "attempted": 0,
-           "small": 0, "funcs": 0,
+           "small": 0, "inlined": 0, "funcs": 0,
            "unplaced": 0, "unplaced_bytes": 0,
            "unwritten": 0, "unwritten_bytes": 0,
            "bytes_identical": 0, "bytes_total": 0}
@@ -6187,6 +6229,10 @@ def main():
                  "  (resources, not code: not in ALL)")
     print("-" * 105)
     line("ALL", tot)
+    if tot["inlined"]:
+        print("inlined (written, proven by a copy, expanded in our image): " +
+              ", ".join("%s %d" % (l, targets[l]["inlined"]) for l in order
+                        if targets[l]["inlined"]))
     if LIBS and not libdir:
         print("(the shipped libraries are not included: %s is not set)"
               % cfg.SHIPPED_ENV)

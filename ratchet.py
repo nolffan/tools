@@ -156,6 +156,12 @@ def render(summary):
         f"`{bar(tot['bytes_identical'], tot['bytes_total'])}` "
         f"**{pct_floor(tot['bytes_identical'], tot['bytes_total'])}%** | "
         f"**{tot['unwritten']:,}** | **{tot['unplaced']:,}** |")
+    inlined = sum(t[n].get("inlined", 0) for _l, _w, names in ROWS
+                  for n in names if n in t)
+    if inlined:
+        out += ["", "%d more functions are written, but not in our binaries: "
+                "our compiler expands each call of them. They are not in the "
+                "columns *Byte-identical*, *Unwritten* or *Unplaced*." % inlined]
     out.append(END)
     return "\n".join(out)
 

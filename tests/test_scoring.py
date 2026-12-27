@@ -577,6 +577,30 @@ class Rows(unittest.TestCase):
         code += b"\xc3"
         return bytes(code), [(1 + 5 * i, n) for i, n in enumerate(names)]
 
+    def test_inlined_is_its_own_status_and_needs_the_size(self):
+        # P has no counterpart in our image. inlined.csv says that our
+        # compiler expands it; a row with another size proves nothing.
+        a, b, p = body(1), body(2), body(3, 64)
+        root, calls = self.caller(["_a", "_p", "_b"])
+        shipped = Image([(0x000, "_a", a, []), (0x040, "_p", p, []),
+                         (0x080, "_b", b, []), (0x100, "_root", root, calls)])
+        ours = Image([(0x000, "_a", a, []), (0x080, "_b", b, [])])
+        objs = {"x.obj": coff_funcs([("_a", a, []), ("_b", b, [])])}
+        t = Tmp()
+        old = progress.DATA
+        try:
+            for size, want in ((64, "inlined"), (60, "todo")):
+                progress.DATA = os.path.dirname(t.write(
+                    "inlined.csv", ("image,addr,size,ours\n"
+                                    "T.exe,0x00401040,%d,x.obj:_p\n"
+                                    "U.exe,0x00401000,64,x.obj:_a\n"
+                                    % size).encode()))
+                status = self.score(shipped, ours, objs)[0]
+                self.assertEqual(status[0x401040], want)
+                self.assertEqual(status[0x401000], "identical")
+        finally:
+            progress.DATA = old
+
     def test_unlinked_code_takes_no_address_from_linked_code(self):
         # A, B: identical in both images (the anchors). P: the shipped
         # function between them. L: ours of it, in our link between A and
