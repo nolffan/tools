@@ -9,6 +9,7 @@ byte-identical up to addresses — the exe-level equivalent of objdiff.
 
 Usage: exematch.py <exe> <obj|lib>... [--verbose]
 """
+import bisect
 import struct
 import sys
 
@@ -82,7 +83,7 @@ def selfrefs_hold(text, tbase, fstart, mask, length=None, rebased=False):
     return True
 
 
-def parse_obj_masked(data, kinds=None, targets=None):
+def parse_obj_masked(data, kinds=None, targets=None, past=None):
     """Like objdiff.parse_obj but returns (code, maskset) per function.
 
     kinds, a dict, is filled with each function's relocations as
@@ -93,6 +94,10 @@ def parse_obj_masked(data, kinds=None, targets=None):
     dword is the addend, so (`??_C@_05...`, 0) is the start of that
     string literal and not an address in another symbol that only
     happens to be the same.
+    past, a dict, is filled with the DIR32 relocations that name a place
+    outside the data symbol they name, as {name: {offset}}: an array's
+    end (`&t[n]`), or a place below its start. The object has the extent
+    of each symbol, also of a static, which a VC6 map does not list.
 
     Each mask is a Mask: it also holds the function's self-references
     (Mask.selfrefs), the DIR32 and REL32 relocations that name a place
@@ -133,6 +138,23 @@ def parse_obj_masked(data, kinds=None, targets=None):
         sym_at[i] = (value, secnum)
         i += 1 + naux
 
+    starts = {}     # data section number -> the places its symbols name
+    if past is not None:
+        for _n, v, sn, _t, st in syms:
+            if 0 < sn <= nsec and st in (2, 3) and not secs[sn - 1][4] & 0x20:
+                starts.setdefault(sn, set()).add(v)
+        starts = {sn: sorted(vs) for sn, vs in starts.items()}
+
+    def is_past(index, add):
+        """index's symbol + add is outside that symbol (data only)."""
+        v, sn = sym_at.get(index, (0, 0))
+        if sn not in starts:
+            return False
+        vs = starts[sn]
+        j = bisect.bisect_right(vs, v)
+        end = vs[j] if j < len(vs) else secs[sn - 1][0]
+        return end > v and add >= end - v    # (below the start: a large add)
+
     out = {}
     for si, (rawsz, rawp, relp, nrel, flags) in enumerate(secs, 1):
         if not flags & 0x20 or rawsz == 0 or rawp == 0:
@@ -141,6 +163,7 @@ def parse_obj_masked(data, kinds=None, targets=None):
         masks = set()
         rtype = {}
         rsym = {}
+        rpast = set()
         local = {}      # offset -> (absolute, the place in this section)
         for r in range(nrel):
             va, si2 = struct.unpack_from("<II", data, relp + r * 10)
@@ -149,6 +172,9 @@ def parse_obj_masked(data, kinds=None, targets=None):
             if targets is not None and va + 4 <= rawsz:
                 rsym[va] = (by_index.get(si2),
                             struct.unpack_from("<I", code, va)[0])
+            if past is not None and rtype[va] == 0x06 and va + 4 <= rawsz \
+                    and is_past(si2, struct.unpack_from("<I", code, va)[0]):
+                rpast.add(va)
             # a relocation to a symbol of this same section (a label, the
             # section's own symbol): the place it names, in the section
             sv, ssec = sym_at.get(si2, (None, None))
@@ -180,6 +206,8 @@ def parse_obj_masked(data, kinds=None, targets=None):
             if targets is not None:
                 targets[n] = {o - v: t for o, t in rsym.items()
                               if v <= o < v + len(fcode)}
+            if past is not None:
+                past[n] = {o - v for o in rpast if v <= o < v + len(fcode)}
     return out
 
 

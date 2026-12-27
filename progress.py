@@ -135,6 +135,9 @@ NEAR_PAIRS = []
 # "module:symbol" -> {offset: (the symbol a relocation names, its addend)},
 # for every function _load_objs reads: what _verify_literals compares.
 RELOC_TARGETS = {}
+# "module:symbol" -> the offsets of its relocations that name a place outside
+# the data symbol they name, by the object (an array's end, `&t[n]`).
+RELOC_PAST = {}
 # (label, shipped address) -> "module:symbol", for every function exematch
 # PLACES. rows_for_image deliberately reports placed functions as `sub_<addr>`
 # because the scoreboard only needs the count, so the symbol is dropped there;
@@ -775,8 +778,8 @@ def _load_objs(objs, icl=False, graphs=None, stack_entries=False):
             g = _coff_refs(data)
             if g:
                 graphs[mod] = g
-        rk, rt = {}, {}
-        parsed = parse_obj_masked(data, rk, rt)
+        rk, rt, rp = {}, {}, {}
+        parsed = parse_obj_masked(data, rk, rt, rp)
         if stack_entries:
             _join_stack_entries(parsed, rk, rt)
         for k, v in parsed.items():
@@ -813,6 +816,7 @@ def _load_objs(objs, icl=False, graphs=None, stack_entries=False):
             funcs[key] = v
             kinds[key] = rk.get(k, {})
             RELOC_TARGETS[key] = rt.get(k, {})
+            RELOC_PAST[key] = rp.get(k, set())
             if lib_scored:
                 from_lib.add(key)
 
@@ -3088,9 +3092,12 @@ def _verify_datarefs(tgt, label, matched, paired, funcs, from_lib, rkinds,
         """ov is outside the symbol a relocation names: an array's end
         (`&t[n]`), or an index that the compiler folded below the start
         (`t[i - 1]`). Such an address can be another global's in one
-        image and not in the other: it is no evidence of what it is."""
+        image and not in the other: it is no evidence of what it is.
+        A VC6 map has no static data: there the object says it."""
         b = addr_of.get(sym)
-        return b is not None and not b <= ov < sym_end(b)
+        if b is None:
+            return (sym, ov) in past_ends
+        return not b <= ov < sym_end(b)
 
     # our link's /OPT:ICF: one address, several functions
     names_at = {}
@@ -3319,6 +3326,10 @@ def _verify_datarefs(tgt, label, matched, paired, funcs, from_lib, rkinds,
         if otva <= ov < otva + otvs:
             return ov
         return (target(n, off)[0], ov)
+
+    past_ends = {vkey(n, off, ov) for sa, n in rows.items()
+                 for off, _kind, ov, _sv in sites[sa]
+                 if ov is not None and off in RELOC_PAST.get(n, ())}
 
     def code_at(iv, ivs, ov):
         j = bisect.bisect_right(ivs, ov) - 1

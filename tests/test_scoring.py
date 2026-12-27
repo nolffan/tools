@@ -447,20 +447,25 @@ if __name__ == "__main__":
 REL32 = 0x14
 
 
-def coff_funcs(funcs, packed=()):
+def coff_funcs(funcs, packed=(), statics=()):
     """A COFF object: one .text section that holds each function of
     `funcs`, [(name, code, [(offset, symbol, relocation type)])], at a
     16-aligned offset (0xCC between them). A function named in `packed`
     starts directly after the function in front of it (an icl register
     entry `X.` after its stack entry `X`). A symbol a relocation names
-    that no function defines is an external."""
+    that no function defines is an external, or a static of `statics`,
+    [(name, size)], which a .bss section holds in this order."""
     text, at = bytearray(), {}
     for name, code, _r in funcs:
         if name not in packed:
             text += b"\xcc" * (-len(text) % 16)
         at[name] = len(text)
         text += code
-    names = [n for n, _c, _r in funcs]
+    bss, bss_size = {}, 0
+    for n, size in statics:
+        bss[n] = bss_size
+        bss_size += size
+    names = [n for n, _c, _r in funcs] + list(bss)
     for _n, _c, rel in funcs:
         for _o, s, _k in rel:
             if s not in names:
@@ -474,6 +479,9 @@ def coff_funcs(funcs, packed=()):
         else:
             raw = struct.pack("<II", 0, len(strtab))
             strtab += b + b"\0"
+        if n in bss:
+            syms += raw + struct.pack("<IhHBB", bss[n], 2, 0, 3, 0)
+            continue
         sec = 1 if n in at else 0
         syms += raw + struct.pack("<IhHBB", at.get(n, 0), sec, 0x20, 2, 0)
     struct.pack_into("<I", strtab, 0, len(strtab))
@@ -483,13 +491,17 @@ def coff_funcs(funcs, packed=()):
         for o, s, k in rel:
             relocs += struct.pack("<IIH", at[n] + o, names.index(s), k)
             nrel += 1
-    text_p = 20 + 40
+    nsec = 2 if bss else 1
+    text_p = 20 + 40 * nsec
     rel_p = text_p + len(text)
     sym_p = rel_p + len(relocs)
-    out = bytearray(struct.pack("<HHIIIHH", 0x14C, 1, 0, sym_p, len(names),
+    out = bytearray(struct.pack("<HHIIIHH", 0x14C, nsec, 0, sym_p, len(names),
                                 0, 0))
     out += struct.pack("<8sIIIIIIHHI", b".text", 0, 0, len(text), text_p,
                        rel_p, 0, nrel, 0, 0x60000020)
+    if bss:
+        out += struct.pack("<8sIIIIIIHHI", b".bss", 0, 0, bss_size, 0, 0, 0,
+                           0, 0, 0xC0000080)
     out += text + relocs + syms + strtab
     return bytes(out)
 
@@ -1084,6 +1096,43 @@ class DataRefs(unittest.TestCase):
         # C and D prove is our G2
         shipped, status, _ident = self.close_status(self.G3)
         self.assertEqual(status.get(shipped.at["_close"]), "near")
+
+    def static_end(self, size):
+        """A and B read `_t + 4` (0x402004 in ours), Close reads `_s`
+        (0x402020): the shipped operand of all three is 0x402010. `_t`
+        is a static of `size` bytes, which the map does not list."""
+        fs = [("_a", 21, "_t"), ("_b", 22, "_t"), ("_close", 25, "_s")]
+        root, calls = self.caller([n for n, _s, _g in fs])
+        lay = [(0x40 * i, n, self.reader(s), []) for i, (n, s, _g)
+               in enumerate(fs)]
+        shipped = Image(lay + [(0x180, "_root", root, calls)])
+        ours = Image(lay)
+        where = {"_t": 0x402004, "_s": 0x402020}
+        for img in (shipped, ours):
+            text = bytearray(img.text)
+            for i, (_n, _s, g) in enumerate(fs):
+                struct.pack_into("<I", text, 0x40 * i + 1, 0x402010
+                                 if img is shipped else where[g])
+            img.text = bytes(text)
+            img.rdata = bytes(range(1, 0x41))
+        funcs = []
+        for n, s, g in fs:
+            code = bytearray(self.reader(s))
+            struct.pack_into("<I", code, 1, 4 if g == "_t" else 0)
+            funcs.append((n, bytes(code), [(1, g, DIR32)]))
+        objs = {"x.obj": coff_funcs(funcs, statics=[("_t", size),
+                                                    ("_s", 4)])}
+        status, _near, _ident, _rows = self.score(shipped, ours, objs)
+        return status.get(shipped.at["_close"])
+
+    def test_the_end_of_a_static_array_is_no_evidence(self):
+        # KISS cshell.dll: each menu's object has a static g_nLists, and
+        # its loops stop at &g_nLists[n]. In the shipped image another
+        # static starts there, and ours starts somewhere else
+        self.assertEqual(self.static_end(4), "identical")
+
+    def test_a_place_inside_a_static_array_is_evidence(self):
+        self.assertEqual(self.static_end(8), "near")
 
     def test_the_wrong_callee_is_near(self):
         # ours calls X, placed at its one hit; the shipped code calls Y
