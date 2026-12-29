@@ -75,6 +75,17 @@ if cfg.LIBS:
 # data is not code, so it is not added to the total.
 RES_ROWS = [(_cell("`%s`" % t["label"]), _cell(t["what"]), [t["label"]])
             for t in cfg.TARGETS if t["kind"] == "resources"]
+# A project with several games gives each target a `game`: the table then
+# starts with a column that names it. GAME_OF: row label -> game.
+GAME_OF = {_cell("`%s`" % t["label"]): _cell(t["game"])
+           for t in cfg.TARGETS if t.get("game")}
+# Binaries that are ours to decompile but that the tools cannot score yet
+# (cfg.UNSCORED, optional): dicts of label, what, funcs and bytes (the size of
+# the job, measured in some other way), and game. Each is a row of its own
+# after the others and is left out of the total.
+UNSCORED = getattr(cfg, "UNSCORED", [])
+GAME_OF.update({_cell("`%s`" % t["label"]): _cell(t["game"])
+                for t in UNSCORED if t.get("game")})
 # what names the shipped libraries' directory, for the messages below
 LIBS_ENV = cfg.SHIPPED_ENV or "the shipped libraries' variable"
 
@@ -116,6 +127,26 @@ def bar(n, d, width=20):
     return "█" * full + "░" * (width - full)
 
 
+def with_games(out):
+    """The table's lines with the column *Game* put before the others, when a
+    target has a game; else the lines as they are."""
+    if not GAME_OF:
+        return out
+    new = []
+    for line in out:
+        if line.startswith("| Binary "):
+            line = "| Game " + line
+        elif line.startswith("|---"):
+            line = "|---" + line
+        elif line.startswith("| **All** "):
+            line = "| **All** | " + line[len("| **All** "):]
+        elif line.startswith("| "):
+            label = line[2:].split(" | ", 1)[0]
+            line = "| %s %s" % (GAME_OF.get(label, ""), line)
+        new.append(line)
+    return new
+
+
 def render(summary):
     t = summary["targets"]
     out = [BEGIN,
@@ -150,12 +181,18 @@ def render(summary):
             f"`{bar(agg['bytes_identical'], agg['bytes_total'])}` "
             f"{pct_floor(agg['bytes_identical'], agg['bytes_total'])}% | "
             f"{agg['unwritten']:,} | -- |")
+    for u in UNSCORED:
+        out.append(
+            f"| {_cell('`%s`' % u['label'])} | {_cell(u['what'])}, not scored "
+            f"yet, not in the total | -- / {u['funcs']:,} | "
+            f"-- / {u['bytes']:,} bytes | -- | -- | -- |")
     out.append(
         f"| **All** | | **{tot['identical']:,} / {tot['funcs']:,}** | "
         f"**{tot['bytes_identical']:,} / {tot['bytes_total']:,} bytes** | "
         f"`{bar(tot['bytes_identical'], tot['bytes_total'])}` "
         f"**{pct_floor(tot['bytes_identical'], tot['bytes_total'])}%** | "
         f"**{tot['unwritten']:,}** | **{tot['unplaced']:,}** |")
+    out = with_games(out)
     inlined = sum(t[n].get("inlined", 0) for _l, _w, names in ROWS
                   for n in names if n in t)
     if inlined:
